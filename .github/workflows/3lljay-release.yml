@@ -96,3 +96,28 @@ jobs:
           releaseDraft: false
           prerelease: false
           updaterJsonPreferNsis: true
+          includeUpdaterJson: false
+
+      # tauri-action cannot pair the installer with its signature when the
+      # product name holds the typographic apostrophe (GitHub renames the
+      # asset to "3lljay.s…"), and then skips latest.json. Write it here from
+      # the uploaded asset name and the local .sig.
+      - name: Publish updater manifest
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $sig = Get-ChildItem "src-tauri/target/release/bundle/nsis" -Filter *.sig | Select-Object -First 1
+          if (-not $sig) { throw "no .sig produced" }
+          $asset = gh release view $env:TAG --json assets --jq '.assets[].name' | Where-Object { $_ -like '*-setup.exe' } | Select-Object -First 1
+          if (-not $asset) { throw "installer asset not found on the release" }
+          $entry = @{ signature = (Get-Content $sig.FullName -Raw).Trim(); url = "https://github.com/${{ github.repository }}/releases/download/$env:TAG/$asset" }
+          $manifest = [ordered]@{
+            version = $env:VERSION
+            notes = "3lljay's QueryLoL $env:VERSION"
+            pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms = @{ "windows-x86_64" = $entry; "windows-x86_64-nsis" = $entry }
+          }
+          $manifest | ConvertTo-Json -Depth 5 | Out-File -Encoding utf8NoBOM latest.json
+          Get-Content latest.json
+          gh release upload $env:TAG latest.json --clobber
