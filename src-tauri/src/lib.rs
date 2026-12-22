@@ -620,7 +620,7 @@ async fn poll_loop(
                 ready_check_notified = true;
                 let enabled = state.lock().await.match_found_notify;
                 if enabled && !main_window_focused(&app_handle) {
-                    notify(&app_handle, "QueryLoL", "Match found — accept in the client");
+                    notify(&app_handle, "3lljay's QueryLoL", "Match found — accept in the client");
                 }
             }
             continue;
@@ -740,7 +740,7 @@ async fn poll_loop(
                     s.status = ConnectionStatus::ChampSelect;
                     s.viewing_past_match = false;
                     s.post_game = None;
-                    notify(&app_handle, "QueryLoL", "Champion Select has started!");
+                    notify(&app_handle, "3lljay's QueryLoL", "Champion Select has started!");
                 }
                 s.draft = Some(draft.clone());
                 s.ban_phase_active = ban_active;
@@ -961,13 +961,14 @@ async fn poll_loop(
                 (s.status == ConnectionStatus::InGame, s.summoner_id, s.summoner_name.clone().unwrap_or_default(), clock,
                  s.record_games && recorder::SUPPORTED)
             };
+            let my_puuid = state.lock().await.summoner_puuid.clone();
             if record {
                 let (rec, app) = (rec.clone(), app_handle.clone());
                 let _ = tokio::task::spawn_blocking(move || recorder::tick(&rec, &app, clock)).await;
             }
             if !already_in_game {
                 // Fetch live game info once on transition
-                match lcu::get_live_game(&creds, sid, &my_name).await {
+                match lcu::get_live_game(&creds, sid, my_puuid.as_deref(), &my_name).await {
                     Ok(mut live) => {
                         let mut s = state.lock().await;
                         // Preserve build into live game state for power spike alerts
@@ -1018,7 +1019,7 @@ async fn poll_loop(
                 if short && due && roster_refetches < 8 {
                     roster_refetches += 1;
                     last_roster_refetch = Some(std::time::Instant::now());
-                    match lcu::get_live_game(&creds, sid, &my_name).await {
+                    match lcu::get_live_game(&creds, sid, my_puuid.as_deref(), &my_name).await {
                         Ok(fresh) => {
                             let mut s = state.lock().await;
                             if let Some(ref mut live) = s.live_game {

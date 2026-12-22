@@ -1,3 +1,5 @@
+> **3lljay's QueryLoL** — a personal modified build, based on [QueryLoL](https://github.com/ishtartec/query-lol-desktop) by Sergio Rodriguez (MIT licence, see LICENSE). Changes: screen tabs instead of phase-imposed views, red-side team detection fix, compact scrollable in-game screen, upstream auto-update disabled.
+
 # QueryLoL Desktop
 
 A desktop companion app for League of Legends that auto-configures optimal builds, provides counter-based pick/ban suggestions, real-time in-game tracking, and post-game analysis — all in real time.

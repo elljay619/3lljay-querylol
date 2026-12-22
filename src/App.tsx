@@ -211,6 +211,8 @@ interface LiveGameState {
   live_data: LiveGameData | null;
   recommended_build: ChampionBuild | null;
   recommended_alternatives: BuildAlternatives | null;
+  /** "blue" / "red": the local player's side; "" while unknown. */
+  side?: string;
 }
 
 interface SmurfAnalysis {
@@ -239,6 +241,8 @@ interface LiveGamePlayer {
   champ_wins: number;
   champ_kda: number;
   premade_group: number | null;
+  /** The player running the app. */
+  is_local?: boolean;
   live: LivePlayerStats | null;
 }
 
@@ -2520,217 +2524,15 @@ function RuneIcon({ id, size = 28 }: { id: number; size?: number }) {
   );
 }
 
-// --- Components ---
+// --- Champion select screen ---
 
-function PositionIcon({ pos, size = 14 }: { pos: string; size?: number }) {
-  const url = positionIconUrl(pos);
-  if (!url) return null;
-  const label = POSITION_LABELS[pos] || POSITION_LABELS[pos.toLowerCase()] || pos;
-  return <img src={url} alt={label} className="pos-icon" style={{ width: size, height: size }} title={label} />;
-}
-
-function RankEmblem({ rank, size = 20 }: { rank: string; size?: number }) {
-  if (!rank) return null;
-  const tier = rank.split(' ')[0]?.toLowerCase();
-  if (!tier || tier === 'unranked' || tier === 'none') return null;
-  return (
-    <img
-      src={rankEmblemUrl(tier)}
-      alt={rank}
-      title={rank}
-      className="rank-emblem"
-      style={{ width: size, height: size }}
-    />
-  );
-}
-
-function ChampionIcon({ championId, size = 36, className = "" }: { championId: number; size?: number; className?: string }) {
-  const info = useChampionName(championId);
-  if (!info || championId <= 0) {
-    return <div className={`champ-icon-empty ${className}`} style={{ width: size, height: size }} />;
-  }
-  return (
-    <img
-      src={championIconUrl(info.key)}
-      alt={info.name}
-      title={info.name}
-      className={`champ-icon ${className}`}
-      style={{ width: size, height: size }}
-    />
-  );
-}
-
-const PHASE_LABEL: Record<AppState["status"], string> = {
-  disconnected: "Looking for the League client",
-  connected: "Lobby",
-  champ_select: "Champion select",
-  in_game: "In game",
-  post_game: "Post-game",
-};
-
-function titleCase(s: string): string {
-  return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
-}
-
-const OVERLAY_POSITIONS = [
-  { value: "top-left", label: "Top-left" }, { value: "top-right", label: "Top-right" },
-  { value: "bottom-left", label: "Bottom-left" }, { value: "bottom-right", label: "Bottom-right" },
-  { value: "center", label: "Center" }, { value: "off", label: "Off" },
-];
-
-/** Settings live behind the gear instead of a toolbar row on every screen. */
-function SettingsMenu({ state, overlayPos, onOverlayPos }: {
-  state: AppState; overlayPos: string; onOverlayPos: (p: string) => void;
+/** The champion select screen, drawn from an `AppState` snapshot so it can
+ *  still be opened from the view tabs once the game has started (the backend
+ *  clears the draft at that point). */
+function ChampSelectView({ state, runesLoaded, onError }: {
+  state: AppState; runesLoaded: boolean; onError: (msg: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const ref = useDismiss(open, () => setOpen(false));
-  const set = (cmd: string, args: Record<string, unknown>) => invoke(cmd, args).catch(() => {});
-  return (
-    <div className="settings-anchor" ref={ref}>
-      <button type="button" className={`q-btn q-btn-secondary q-btn-icon ${open ? "is-on" : ""}`}
-        aria-label="Settings" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <GearIcon />
-      </button>
-      {open && (
-        <div className="settings-panel" role="dialog" aria-label="Settings">
-          <div className="settings-group">
-            <h4 className="q-label">Queue and champion select</h4>
-            <Toggle label="Match found notification" hint="While QueryLoL is in the background"
-              checked={state.match_found_notify} onChange={() => set("set_match_found_notify", { enabled: !state.match_found_notify })} />
-            <Toggle label="Auto-apply build" hint="Runes, spells and items when you lock in"
-              checked={state.auto_apply} onChange={() => set("set_auto_apply", { enabled: !state.auto_apply })} />
-          </div>
-          <div className="settings-group">
-            <h4 className="q-label">In game</h4>
-            <Toggle label="Voice cues" hint="Recall ready, objective spawns, wards"
-              checked={state.tts_enabled} onChange={() => set("set_tts_enabled", { enabled: !state.tts_enabled })} />
-            <div className="settings-row">
-              <span className="settings-row-label">Flash key</span>
-              <Segmented label="Flash key" size="sm" value={state.flash_key}
-                onChange={(key) => set("set_flash_key", { key })}
-                options={[
-                  { value: "auto", label: `Auto${state.flash_key_detected ? ` (${state.flash_key_detected})` : ""}`, title: "Read from your recent games" },
-                  { value: "D", label: "D" }, { value: "F", label: "F" },
-                  { value: "off", label: "OP.GG", title: "Keep OP.GG's order" },
-                ]} />
-            </div>
-            <div className="settings-row">
-              <span className="settings-row-label">Overlay <span className="settings-row-hint">hold TAB</span></span>
-              <Select label="Overlay position" value={overlayPos} options={OVERLAY_POSITIONS}
-                onChange={(position) => { onOverlayPos(position); set("set_overlay_position", { position }); }} />
-            </div>
-          </div>
-          {state.recording_supported && (
-            <div className="settings-group">
-              <h4 className="q-label">Recording</h4>
-              <Toggle label="Record games" hint="Keeps the last 10 · about 1.6 GB each"
-                checked={state.record_games} onChange={() => set("set_record_games", { enabled: !state.record_games })} />
-            </div>
-          )}
-          <div className="settings-group">
-            <div className="settings-row">
-              <span className="settings-row-label">Region <span className="settings-row-hint">for OP.GG data</span></span>
-              <Select label="Region" value={state.region} options={REGIONS}
-                onChange={(region) => set("set_region", { region })} />
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function App() {
-  const [state, setState] = useState<AppState>({
-    status: "disconnected", summoner_name: null, champion_id: null, champion_locked: false,
-    champion_name: null, assigned_position: null, build: null,
-    build_alternatives: null, matchup: null, counters: {},
-    draft: null, ranked: null, lp_history: [], ban_suggestions: [], comfort_picks: [], prediction: null,
-    match_history: [], live_game: null, post_game: null,
-    game_mode: "classic", aram_bench: [], recommendations: [], ban_phase_active: false,
-    auto_apply: true, tts_enabled: false, record_games: false, match_found_notify: true, recording_supported: false, recording_permission: false, recording: { active: false, error: null }, region: "euw", flash_key: "auto", flash_key_detected: null,
-    game_goal: null, goal_history: [],
-  });
-  const [runesLoaded, setRunesLoaded] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [playerProfile, setPlayerProfile] = useState<{ name: string; rank: string; matches: MatchHistoryEntry[] } | null>(null);
-  const [profileLoading, setProfileLoading] = useState(false);
-  const [updateAvailable, setUpdateAvailable] = useState<{ version: string; update: Awaited<ReturnType<typeof check>> } | null>(null);
-  const [updating, setUpdating] = useState(false);
-  const errorTimeout = useRef<number | null>(null);
-  // The backend does not report the overlay position (it is not persisted),
-  // so the menu keeps it here; the backend starts at top-left too.
-  const [overlayPos, setOverlayPos] = useState("top-left");
-  const recordings = useRecordings();
-  const [watching, setWatching] = useState<{ id: string; at?: number } | null>(null);
-  const [champMap, setChampMap] = useState<ChampionMap>({});
-  const watch = (rec: Recording, at?: number) => setWatching({ id: rec.id, at });
-  // Follows the live list, so Keep reflects at once and a deletion closes it.
-  const watchedRec = watching ? recordings.find(r => r.id === watching.id) ?? null : null;
-  const recordingFor = (gameId: number) => gameId > 0 ? recordings.find(r => r.game_id === gameId) : undefined;
-
   const championInfo = useChampionName(state.champion_id);
-  useEffect(() => {
-    if (!playerProfile) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setPlayerProfile(null); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [playerProfile]);
-  // Practice Tool games are logged as losses with no opponent; they are not
-  // games for any statistic (they produced a fake 3-loss streak).
-  const playedHistory = useMemo(() => state.match_history.filter(m => !isPractice(m)), [state.match_history]);
-
-  useEffect(() => {
-    invoke<AppState>("get_state").then(setState);
-    ensureVersion().then(() => {
-      loadChampionData().then(setChampMap);
-      loadRuneData().then(() => setRunesLoaded(true));
-      loadItemData();
-    });
-    const unlisten = listen<AppState>("app-state-changed", (e) => setState(e.payload));
-    // Check for updates
-    check().then(update => {
-      if (update) setUpdateAvailable({ version: update.version, update });
-    }).catch(() => {});
-    return () => { unlisten.then(fn => fn()); };
-  }, []);
-
-  function showError(msg: string) {
-    setError(msg);
-    if (errorTimeout.current) clearTimeout(errorTimeout.current);
-    errorTimeout.current = window.setTimeout(() => setError(null), 5000);
-  }
-
-  async function viewPlayer(puuid: string) {
-    if (!puuid || profileLoading) return;
-    setProfileLoading(true);
-    try {
-      const profile = await invoke<{ name: string; rank: string; matches: MatchHistoryEntry[] }>("view_player_profile", { puuid });
-      setPlayerProfile(profile);
-    } catch (e: any) { showError(String(e)); }
-    setProfileLoading(false);
-  }
-
-  async function handleApply() {
-    try { await invoke("apply_build_now"); } catch (e: any) { showError(String(e)); }
-  }
-
-  async function handleUpdate() {
-    if (!updateAvailable?.update) return;
-    setUpdating(true);
-    try {
-      await updateAvailable.update.downloadAndInstall();
-      await relaunch();
-    } catch (e: any) {
-      showError(`Update failed: ${String(e)}`);
-      setUpdating(false);
-    }
-  }
-
-  const isConnected = state.status !== "disconnected";
-  const inChampSelect = state.status === "champ_select";
-  const inGame = state.status === "in_game";
-  const inPostGame = state.status === "post_game";
   const hasChampion = state.champion_id && state.champion_id > 0 && championInfo;
   const hasBuild = state.build;
   const isAram = state.game_mode === "aram";
@@ -2739,7 +2541,6 @@ function App() {
     () => state.draft && !isAram ? pairLanes(state.draft.allies, state.draft.enemies) : [],
     [state.draft, isAram],
   );
-
   const rankedRecs = useMemo(() => {
     if (state.recommendations.length === 0) return [];
     const allyIds = state.draft?.allies
@@ -2748,125 +2549,11 @@ function App() {
     return finalizeRecommendations(state.recommendations, allyIds);
   }, [state.recommendations, state.draft?.allies]);
 
+  async function handleApply() {
+    try { await invoke("apply_build_now"); } catch (e: any) { onError(String(e)); }
+  }
+
   return (
-    <main className="app">
-      {updateAvailable && (
-        <div className="update-banner">
-          <span>v{updateAvailable.version} available</span>
-          <button onClick={handleUpdate} disabled={updating} className="update-btn">
-            {updating ? "Updating..." : "Update & Restart"}
-          </button>
-        </div>
-      )}
-      {/* Header */}
-      <header className="header" data-tauri-drag-region>
-        <div className="header-left" data-tauri-drag-region>
-          <img className="logo" src={logoUrl} alt="" width={28} height={28} draggable={false} />
-          <span className="app-title">QueryLoL</span>
-        </div>
-        <div className="header-phase" data-tauri-drag-region>
-          <span className={`status-dot status-${state.status}`} />
-          {PHASE_LABEL[state.status]}
-          {isConnected && <span className="header-phase-region">· {REGIONS.find(r => r.value === state.region)?.label ?? state.region.toUpperCase()}</span>}
-        </div>
-        <div className="header-right">
-          {isConnected && state.summoner_name && (
-            <span className="summoner-name">{state.summoner_name}</span>
-          )}
-          {isConnected && state.ranked && state.ranked.tier !== "UNRANKED" && (
-            <span className={`ranked-badge rank-${state.ranked.tier.toLowerCase()}`}>
-              <RankEmblem rank={state.ranked.tier} size={16} />
-              {titleCase(state.ranked.tier)} {state.ranked.rank} &middot; {state.ranked.lp} LP
-            </span>
-          )}
-          {isConnected && <SettingsMenu state={state} overlayPos={overlayPos} onOverlayPos={setOverlayPos} />}
-        </div>
-      </header>
-
-      {/* Disconnected - waiting for LoL client */}
-      {!isConnected && (
-        <section className="section-connect">
-          <div className="connect-card">
-            <div className="hero-logo">Q</div>
-            <h1 className="hero-title">QueryLoL</h1>
-            <p className="hero-subtitle">Auto-builds &middot; Counters &middot; Pick recommendations</p>
-
-            <div className="scanning-indicator">
-              <div className="scanning-dot" />
-              <span className="scanning-text">Scanning for League Client</span>
-            </div>
-
-            <div className="connect-controls">
-              <Select label="Region" prefix="Region" value={state.region} options={REGIONS}
-                onChange={(region) => invoke("set_region", { region })} />
-            </div>
-
-            <div className="hero-features">
-              <div className="hero-feature">
-                <svg className="hero-feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-                  <path d="M13 10V3L4 14h7v7l9-11h-7z" />
-                </svg>
-                <span>Optimal runes, spells &amp; items — auto-applied</span>
-              </div>
-              <div className="hero-feature">
-                <svg className="hero-feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-                  <path d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-                </svg>
-                <span>Counter-based pick &amp; ban suggestions</span>
-              </div>
-              <div className="hero-feature">
-                <svg className="hero-feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-                  <path d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-                </svg>
-                <span>Post-game analysis with MVP &amp; stats</span>
-              </div>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* Waiting / Match History */}
-      {isConnected && !inChampSelect && !inGame && !inPostGame && (
-        <section className="section-lobby">
-          {state.match_history.length > 0 ? (
-            <>
-              <LobbyBackground history={playedHistory} />
-              <DailySummary history={playedHistory} lpHistory={state.lp_history} />
-              <TiltGate history={playedHistory} />
-              <div className="lobby-grid">
-                {/* Your champions and what to improve on the left; this week's goal
-                    and LP on the right, so the two columns end close together. */}
-                <div className="lobby-side">
-                  <ChampionPool history={playedHistory} />
-                  {state.ranked && <ImprovementPanel history={playedHistory} ranked={state.ranked} />}
-                </div>
-                <div className="lobby-side">
-                  <GoalPanel goal={state.game_goal} outcomes={state.goal_history} history={playedHistory} ranked={state.ranked} />
-                  {state.lp_history.length >= 2 && <LpChart history={state.lp_history} />}
-                </div>
-              </div>
-              {state.recording_supported && (recordings.length > 0 || state.record_games) && (
-                <RecordingsLibrary recordings={recordings} recordingOn={state.record_games}
-                  permission={state.recording_permission} status={state.recording} champions={champMap} iconUrl={championIconUrl} onWatch={watch} />
-              )}
-              <MatchHistoryView history={state.match_history} recordingFor={recordingFor} onWatch={watch} />
-            </>
-          ) : (
-            <div className="section-waiting">
-              <div className="pulse-ring" />
-              <p className="waiting-text">Waiting for champion select...</p>
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* Live Game */}
-      {inGame && state.live_game && (
-        <LiveGameView game={state.live_game} onViewPlayer={viewPlayer} recording={state.record_games && state.recording.active} />
-      )}
-
-      {/* Champ select */}
-      {inChampSelect && (
         <div className="champ-select-layout">
           {/* Top: ARAM bench or Draft Recommendations */}
           {state.game_mode === "aram" && state.aram_bench.length > 0 ? (
@@ -3073,14 +2760,418 @@ function App() {
           </div>
           </div> {/* close cs-main */}
         </div>
+  );
+}
+
+// --- Components ---
+
+function PositionIcon({ pos, size = 14 }: { pos: string; size?: number }) {
+  const url = positionIconUrl(pos);
+  if (!url) return null;
+  const label = POSITION_LABELS[pos] || POSITION_LABELS[pos.toLowerCase()] || pos;
+  return <img src={url} alt={label} className="pos-icon" style={{ width: size, height: size }} title={label} />;
+}
+
+function RankEmblem({ rank, size = 20 }: { rank: string; size?: number }) {
+  if (!rank) return null;
+  const tier = rank.split(' ')[0]?.toLowerCase();
+  if (!tier || tier === 'unranked' || tier === 'none') return null;
+  return (
+    <img
+      src={rankEmblemUrl(tier)}
+      alt={rank}
+      title={rank}
+      className="rank-emblem"
+      style={{ width: size, height: size }}
+    />
+  );
+}
+
+function ChampionIcon({ championId, size = 36, className = "" }: { championId: number; size?: number; className?: string }) {
+  const info = useChampionName(championId);
+  if (!info || championId <= 0) {
+    return <div className={`champ-icon-empty ${className}`} style={{ width: size, height: size }} />;
+  }
+  return (
+    <img
+      src={championIconUrl(info.key)}
+      alt={info.name}
+      title={info.name}
+      className={`champ-icon ${className}`}
+      style={{ width: size, height: size }}
+    />
+  );
+}
+
+const PHASE_LABEL: Record<AppState["status"], string> = {
+  disconnected: "Looking for the League client",
+  connected: "Lobby",
+  champ_select: "Champion select",
+  in_game: "In game",
+  post_game: "Post-game",
+};
+
+type View = "lobby" | "champ_select" | "in_game" | "post_game";
+const PHASE_VIEW: Record<AppState["status"], View> = {
+  disconnected: "lobby", connected: "lobby", champ_select: "champ_select", in_game: "in_game", post_game: "post_game",
+};
+const VIEW_TABS: { value: View; label: string }[] = [
+  { value: "lobby", label: "Lobby" },
+  { value: "champ_select", label: "Champion select" },
+  { value: "in_game", label: "In game" },
+  { value: "post_game", label: "Post-game" },
+];
+
+/** Screen switcher under the header. A dot marks the screen of the current
+ *  phase; tabs without data yet are disabled. */
+function ViewTabs({ view, phaseView, available, onSelect, follow, onFollow }: {
+  view: View; phaseView: View; available: Record<View, boolean>;
+  onSelect: (v: View) => void; follow: boolean; onFollow: (on: boolean) => void;
+}) {
+  return (
+    <nav className="view-tabs" aria-label="Screens">
+      <div className="view-tabs-list" role="tablist">
+        {VIEW_TABS.map(t => (
+          <button key={t.value} type="button" role="tab" aria-selected={view === t.value}
+            className={`view-tab ${view === t.value ? "is-on" : ""}`}
+            disabled={!available[t.value]} onClick={() => onSelect(t.value)}
+            title={available[t.value] ? undefined : "Nothing to show yet in this session"}>
+            {phaseView === t.value && t.value !== "lobby" && <span className="view-tab-live" aria-label="current phase" />}
+            {t.label}
+          </button>
+        ))}
+      </div>
+      <label className="view-follow" title="Switch to the new phase's screen automatically when the phase changes">
+        <input type="checkbox" checked={follow} onChange={e => onFollow(e.target.checked)} />
+        Follow the game
+      </label>
+    </nav>
+  );
+}
+
+function titleCase(s: string): string {
+  return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
+}
+
+const OVERLAY_POSITIONS = [
+  { value: "top-left", label: "Top-left" }, { value: "top-right", label: "Top-right" },
+  { value: "bottom-left", label: "Bottom-left" }, { value: "bottom-right", label: "Bottom-right" },
+  { value: "center", label: "Center" }, { value: "off", label: "Off" },
+];
+
+/** Settings live behind the gear instead of a toolbar row on every screen. */
+function SettingsMenu({ state, overlayPos, onOverlayPos }: {
+  state: AppState; overlayPos: string; onOverlayPos: (p: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useDismiss(open, () => setOpen(false));
+  const set = (cmd: string, args: Record<string, unknown>) => invoke(cmd, args).catch(() => {});
+  return (
+    <div className="settings-anchor" ref={ref}>
+      <button type="button" className={`q-btn q-btn-secondary q-btn-icon ${open ? "is-on" : ""}`}
+        aria-label="Settings" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <GearIcon />
+      </button>
+      {open && (
+        <div className="settings-panel" role="dialog" aria-label="Settings">
+          <div className="settings-group">
+            <h4 className="q-label">Queue and champion select</h4>
+            <Toggle label="Match found notification" hint="While the app is in the background"
+              checked={state.match_found_notify} onChange={() => set("set_match_found_notify", { enabled: !state.match_found_notify })} />
+            <Toggle label="Auto-apply build" hint="Runes, spells and items when you lock in"
+              checked={state.auto_apply} onChange={() => set("set_auto_apply", { enabled: !state.auto_apply })} />
+          </div>
+          <div className="settings-group">
+            <h4 className="q-label">In game</h4>
+            <Toggle label="Voice cues" hint="Recall ready, objective spawns, wards"
+              checked={state.tts_enabled} onChange={() => set("set_tts_enabled", { enabled: !state.tts_enabled })} />
+            <div className="settings-row">
+              <span className="settings-row-label">Flash key</span>
+              <Segmented label="Flash key" size="sm" value={state.flash_key}
+                onChange={(key) => set("set_flash_key", { key })}
+                options={[
+                  { value: "auto", label: `Auto${state.flash_key_detected ? ` (${state.flash_key_detected})` : ""}`, title: "Read from your recent games" },
+                  { value: "D", label: "D" }, { value: "F", label: "F" },
+                  { value: "off", label: "OP.GG", title: "Keep OP.GG's order" },
+                ]} />
+            </div>
+            <div className="settings-row">
+              <span className="settings-row-label">Overlay <span className="settings-row-hint">hold TAB</span></span>
+              <Select label="Overlay position" value={overlayPos} options={OVERLAY_POSITIONS}
+                onChange={(position) => { onOverlayPos(position); set("set_overlay_position", { position }); }} />
+            </div>
+          </div>
+          {state.recording_supported && (
+            <div className="settings-group">
+              <h4 className="q-label">Recording</h4>
+              <Toggle label="Record games" hint="Keeps the last 10 · about 1.6 GB each"
+                checked={state.record_games} onChange={() => set("set_record_games", { enabled: !state.record_games })} />
+            </div>
+          )}
+          <div className="settings-group">
+            <div className="settings-row">
+              <span className="settings-row-label">Region <span className="settings-row-hint">for OP.GG data</span></span>
+              <Select label="Region" value={state.region} options={REGIONS}
+                onChange={(region) => set("set_region", { region })} />
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function App() {
+  const [state, setState] = useState<AppState>({
+    status: "disconnected", summoner_name: null, champion_id: null, champion_locked: false,
+    champion_name: null, assigned_position: null, build: null,
+    build_alternatives: null, matchup: null, counters: {},
+    draft: null, ranked: null, lp_history: [], ban_suggestions: [], comfort_picks: [], prediction: null,
+    match_history: [], live_game: null, post_game: null,
+    game_mode: "classic", aram_bench: [], recommendations: [], ban_phase_active: false,
+    auto_apply: true, tts_enabled: false, record_games: false, match_found_notify: true, recording_supported: false, recording_permission: false, recording: { active: false, error: null }, region: "euw", flash_key: "auto", flash_key_detected: null,
+    game_goal: null, goal_history: [],
+  });
+  const [runesLoaded, setRunesLoaded] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [playerProfile, setPlayerProfile] = useState<{ name: string; rank: string; matches: MatchHistoryEntry[] } | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [updateAvailable, setUpdateAvailable] = useState<{ version: string; update: Awaited<ReturnType<typeof check>> } | null>(null);
+  const [updating, setUpdating] = useState(false);
+  const errorTimeout = useRef<number | null>(null);
+  // The backend does not report the overlay position (it is not persisted),
+  // so the menu keeps it here; the backend starts at top-left too.
+  const [overlayPos, setOverlayPos] = useState("top-left");
+  const recordings = useRecordings();
+  const [watching, setWatching] = useState<{ id: string; at?: number } | null>(null);
+  const [champMap, setChampMap] = useState<ChampionMap>({});
+  const watch = (rec: Recording, at?: number) => setWatching({ id: rec.id, at });
+  // Follows the live list, so Keep reflects at once and a deletion closes it.
+  const watchedRec = watching ? recordings.find(r => r.id === watching.id) ?? null : null;
+  const recordingFor = (gameId: number) => gameId > 0 ? recordings.find(r => r.game_id === gameId) : undefined;
+
+  useEffect(() => {
+    if (!playerProfile) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setPlayerProfile(null); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [playerProfile]);
+  // Practice Tool games are logged as losses with no opponent; they are not
+  // games for any statistic (they produced a fake 3-loss streak).
+  const playedHistory = useMemo(() => state.match_history.filter(m => !isPractice(m)), [state.match_history]);
+
+  useEffect(() => {
+    invoke<AppState>("get_state").then(setState);
+    ensureVersion().then(() => {
+      loadChampionData().then(setChampMap);
+      loadRuneData().then(() => setRunesLoaded(true));
+      loadItemData();
+    });
+    const unlisten = listen<AppState>("app-state-changed", (e) => setState(e.payload));
+    // Check for updates — off in this modified build: the updater points at
+    // the upstream releases, and installing one would replace these changes.
+    // Set localStorage "upstreamUpdates" to "1" to turn it back on.
+    if (localStorage.getItem("upstreamUpdates") === "1") check().then(update => {
+      if (update) setUpdateAvailable({ version: update.version, update });
+    }).catch(() => {});
+    return () => { unlisten.then(fn => fn()); };
+  }, []);
+
+  function showError(msg: string) {
+    setError(msg);
+    if (errorTimeout.current) clearTimeout(errorTimeout.current);
+    errorTimeout.current = window.setTimeout(() => setError(null), 5000);
+  }
+
+  async function viewPlayer(puuid: string) {
+    if (!puuid || profileLoading) return;
+    setProfileLoading(true);
+    try {
+      const profile = await invoke<{ name: string; rank: string; matches: MatchHistoryEntry[] }>("view_player_profile", { puuid });
+      setPlayerProfile(profile);
+    } catch (e: any) { showError(String(e)); }
+    setProfileLoading(false);
+  }
+
+  async function handleUpdate() {
+    if (!updateAvailable?.update) return;
+    setUpdating(true);
+    try {
+      await updateAvailable.update.downloadAndInstall();
+      await relaunch();
+    } catch (e: any) {
+      showError(`Update failed: ${String(e)}`);
+      setUpdating(false);
+    }
+  }
+
+  const isConnected = state.status !== "disconnected";
+
+  // --- Screen navigation ---
+  // Each phase used to impose its screen. The screens are now tabs: the app
+  // still jumps to the new phase's screen when the phase changes (unless
+  // "Follow the game" is off), but any screen with data can be opened at any
+  // time. The backend clears the draft when the game starts and the live
+  // game when it ends, so the last copy of each is kept here.
+  const [csState, setCsState] = useState<AppState | null>(null);
+  const [lastLive, setLastLive] = useState<LiveGameState | null>(null);
+  const [lastPost, setLastPost] = useState<PostGameStats | null>(null);
+  useEffect(() => { if (state.status === "champ_select") setCsState(state); }, [state]);
+  useEffect(() => { if (state.live_game) setLastLive(state.live_game); }, [state.live_game]);
+  useEffect(() => { if (state.post_game) setLastPost(state.post_game); }, [state.post_game]);
+  // A new champion select starts a new session: drop the previous game's screens.
+  useEffect(() => {
+    if (state.status === "champ_select") { setLastLive(null); setLastPost(null); }
+  }, [state.status]);
+
+  const phaseView: View = PHASE_VIEW[state.status];
+  const [followGame, setFollowGame] = useState(() => localStorage.getItem("followGame") !== "0");
+  const [view, setView] = useState<View>(phaseView);
+  useEffect(() => { localStorage.setItem("followGame", followGame ? "1" : "0"); }, [followGame]);
+  useEffect(() => { if (followGame) setView(phaseView); }, [phaseView]); // eslint-disable-line react-hooks/exhaustive-deps
+  const available: Record<View, boolean> = {
+    lobby: true,
+    champ_select: csState != null,
+    in_game: lastLive != null,
+    post_game: lastPost != null,
+  };
+  // Never leave the user on a screen whose data has gone.
+  const shownView: View = available[view] ? view : (available[phaseView] ? phaseView : "lobby");
+
+  return (
+    <main className="app">
+      {updateAvailable && (
+        <div className="update-banner">
+          <span>v{updateAvailable.version} available</span>
+          <button onClick={handleUpdate} disabled={updating} className="update-btn">
+            {updating ? "Updating..." : "Update & Restart"}
+          </button>
+        </div>
+      )}
+      {/* Header */}
+      <header className="header" data-tauri-drag-region>
+        <div className="header-left" data-tauri-drag-region>
+          <img className="logo" src={logoUrl} alt="" width={28} height={28} draggable={false} />
+          <span className="app-title">3lljay's QueryLoL</span>
+        </div>
+        <div className="header-phase" data-tauri-drag-region>
+          <span className={`status-dot status-${state.status}`} />
+          {PHASE_LABEL[state.status]}
+          {isConnected && <span className="header-phase-region">· {REGIONS.find(r => r.value === state.region)?.label ?? state.region.toUpperCase()}</span>}
+        </div>
+        <div className="header-right">
+          {isConnected && state.summoner_name && (
+            <span className="summoner-name">{state.summoner_name}</span>
+          )}
+          {isConnected && state.ranked && state.ranked.tier !== "UNRANKED" && (
+            <span className={`ranked-badge rank-${state.ranked.tier.toLowerCase()}`}>
+              <RankEmblem rank={state.ranked.tier} size={16} />
+              {titleCase(state.ranked.tier)} {state.ranked.rank} &middot; {state.ranked.lp} LP
+            </span>
+          )}
+          {isConnected && <SettingsMenu state={state} overlayPos={overlayPos} onOverlayPos={setOverlayPos} />}
+        </div>
+      </header>
+
+      {/* Disconnected - waiting for LoL client */}
+      {!isConnected && (
+        <section className="section-connect">
+          <div className="connect-card">
+            <div className="hero-logo">Q</div>
+            <h1 className="hero-title">3lljay's QueryLoL</h1>
+            <p className="hero-subtitle">Auto-builds &middot; Counters &middot; Pick recommendations</p>
+
+            <div className="scanning-indicator">
+              <div className="scanning-dot" />
+              <span className="scanning-text">Scanning for League Client</span>
+            </div>
+
+            <div className="connect-controls">
+              <Select label="Region" prefix="Region" value={state.region} options={REGIONS}
+                onChange={(region) => invoke("set_region", { region })} />
+            </div>
+
+            <div className="hero-features">
+              <div className="hero-feature">
+                <svg className="hero-feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+                  <path d="M13 10V3L4 14h7v7l9-11h-7z" />
+                </svg>
+                <span>Optimal runes, spells &amp; items — auto-applied</span>
+              </div>
+              <div className="hero-feature">
+                <svg className="hero-feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+                  <path d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+                </svg>
+                <span>Counter-based pick &amp; ban suggestions</span>
+              </div>
+              <div className="hero-feature">
+                <svg className="hero-feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+                  <path d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+                </svg>
+                <span>Post-game analysis with MVP &amp; stats</span>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Waiting / Match History */}
+      {isConnected && (
+        <ViewTabs view={shownView} phaseView={phaseView} available={available}
+          onSelect={setView} follow={followGame} onFollow={setFollowGame} />
+      )}
+
+      {isConnected && shownView === "lobby" && (
+        <section className="section-lobby">
+          {state.match_history.length > 0 ? (
+            <>
+              <LobbyBackground history={playedHistory} />
+              <DailySummary history={playedHistory} lpHistory={state.lp_history} />
+              <TiltGate history={playedHistory} />
+              <div className="lobby-grid">
+                {/* Your champions and what to improve on the left; this week's goal
+                    and LP on the right, so the two columns end close together. */}
+                <div className="lobby-side">
+                  <ChampionPool history={playedHistory} />
+                  {state.ranked && <ImprovementPanel history={playedHistory} ranked={state.ranked} />}
+                </div>
+                <div className="lobby-side">
+                  <GoalPanel goal={state.game_goal} outcomes={state.goal_history} history={playedHistory} ranked={state.ranked} />
+                  {state.lp_history.length >= 2 && <LpChart history={state.lp_history} />}
+                </div>
+              </div>
+              {state.recording_supported && (recordings.length > 0 || state.record_games) && (
+                <RecordingsLibrary recordings={recordings} recordingOn={state.record_games}
+                  permission={state.recording_permission} status={state.recording} champions={champMap} iconUrl={championIconUrl} onWatch={watch} />
+              )}
+              <MatchHistoryView history={state.match_history} recordingFor={recordingFor} onWatch={watch} />
+            </>
+          ) : (
+            <div className="section-waiting">
+              <div className="pulse-ring" />
+              <p className="waiting-text">Waiting for champion select...</p>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Live Game */}
+      {isConnected && shownView === "in_game" && lastLive && (
+        <LiveGameView game={lastLive} onViewPlayer={viewPlayer} ended={state.status !== "in_game"}
+          recording={state.status === "in_game" && state.record_games && state.recording.active} />
+      )}
+
+      {/* Champ select */}
+      {isConnected && shownView === "champ_select" && csState && (
+        <ChampSelectView state={csState} runesLoaded={runesLoaded} onError={showError} />
       )}
 
       {/* Post-game summary */}
-      {inPostGame && state.post_game && (
-        <PostGameView stats={state.post_game} showBack={true} onViewPlayer={viewPlayer}
-          recording={recordingFor(state.post_game.game_id)} onWatch={watch}
+      {isConnected && shownView === "post_game" && lastPost && (
+        <PostGameView stats={lastPost} showBack={state.status === "post_game"} onViewPlayer={viewPlayer}
+          recording={recordingFor(lastPost.game_id)} onWatch={watch}
           recordingError={state.record_games ? state.recording.error : null}
-          goalOutcome={state.goal_history.find(o => o.game_id === state.post_game?.game_id)} />
+          goalOutcome={state.goal_history.find(o => o.game_id === lastPost.game_id)} />
       )}
 
       {watchedRec && (
@@ -4850,9 +4941,9 @@ function LiveGamePlayerCard({ p, onViewPlayer, isEnemy, spellCd }: { p: LiveGame
   const champWr = p.champ_games > 0 ? (p.champ_wins / p.champ_games * 100) : 0;
   const live = p.live;
   return (
-    <div className="lg-player" onClick={() => onViewPlayer?.(p.puuid)} style={{ cursor: p.puuid ? "pointer" : "default" }}>
+    <div className={`lg-player ${p.is_local ? "lg-player-local" : ""}`} onClick={() => onViewPlayer?.(p.puuid)} style={{ cursor: p.puuid ? "pointer" : "default" }}>
       <div className="lg-champ-col">
-        <ChampionIcon championId={p.champion_id} size={40} />
+        <ChampionIcon championId={p.champion_id} size={32} />
         {live && <span className="lg-level">{live.level}</span>}
       </div>
       <div className="lg-player-info">
@@ -4972,14 +5063,14 @@ function LaneMatchups({ allies, enemies }: { allies: LiveGamePlayer[]; enemies: 
     <div className="lane-matchups">
       {pairs.map((m, i) => (
         <div key={i} className="lane-row" title="Gold difference with your lane opponent">
-          <ChampionIcon championId={m.ally.champion_id} size={32} />
+          <ChampionIcon championId={m.ally.champion_id} size={26} />
           <span className="lane-mid">
             <span className={`lane-diff ${m.diff > 300 ? "lg-wr-good" : m.diff < -300 ? "lg-wr-bad" : ""}`}>
               {m.diff > 0 ? "+" : m.diff < 0 ? "−" : "±"}{Math.abs(Math.round(m.diff)).toLocaleString()}
             </span>
             <span className="lane-pos">{({ TOP: "Top", JNG: "Jungle", MID: "Mid", BOT: "Bot", SUP: "Support" } as Record<string, string>)[m.pos] ?? m.pos}</span>
           </span>
-          <ChampionIcon championId={m.enemy.champion_id} size={32} />
+          <ChampionIcon championId={m.enemy.champion_id} size={26} />
         </div>
       ))}
     </div>
@@ -5018,7 +5109,7 @@ function useAlertManager(
   }), [setAlerts]);
 }
 
-function LiveGameView({ game, onViewPlayer, recording }: { game: LiveGameState; onViewPlayer?: (puuid: string) => void; recording?: boolean }) {
+function LiveGameView({ game, onViewPlayer, recording, ended }: { game: LiveGameState; onViewPlayer?: (puuid: string) => void; recording?: boolean; ended?: boolean }) {
   const ld = game.live_data;
   // Calculate total gold from players (unspent + items) instead of backend values
   const allyGold = game.allies.reduce((s, p) => s + playerTotalGold(p), 0);
@@ -5041,8 +5132,10 @@ function LiveGameView({ game, onViewPlayer, recording }: { game: LiveGameState; 
   const [alerts, setAlerts] = useState<{ id: string; text: string; type: "info" | "warning"; time: number }[]>([]);
   const alertManager = useAlertManager(setAlerts);
 
-  // Find local player
-  const localPlayer = game.allies.find(p => p.live != null) ?? game.allies[0];
+  // Find local player. It used to be the first ally with live stats, i.e.
+  // whoever came first in the roster, so the build panel could follow a
+  // teammate's items. The backend now flags the local player.
+  const localPlayer = game.allies.find(p => p.is_local) ?? game.allies.find(p => p.live != null) ?? game.allies[0];
   const localLive = localPlayer?.live;
   const build = game.recommended_build;
 
@@ -5105,7 +5198,9 @@ function LiveGameView({ game, onViewPlayer, recording }: { game: LiveGameState; 
           <span className="lg-timer">{ld ? formatGameTime(ld.game_time) : "Loading"}</span>
           <span className="lg-state-meta">
             {recording && <RecIndicator />}
+            {game.side && <span className={`lg-side lg-side-${game.side}`}>{game.side === "red" ? "Red side" : "Blue side"}</span>}
             <span className="lg-queue">{game.queue_name}</span>
+            {ended && <span className="lg-queue">· game over</span>}
           </span>
         </div>
         <div className="q-card lg-state-gold">
@@ -5171,7 +5266,7 @@ function LiveGameView({ game, onViewPlayer, recording }: { game: LiveGameState; 
 
       <div className="lg-teams">
         <div className="lg-team">
-          <h4 className="cs-team-label cs-team-ally">Your team</h4>
+          <h4 className="cs-team-label cs-team-ally">Your team{game.side ? ` · ${game.side === "red" ? "red" : "blue"} side` : ""}</h4>
           <div className="lg-players">
             {sortByPosition(game.allies).map((p, i) => (
               <LiveGamePlayerCard key={i} p={p} onViewPlayer={onViewPlayer} />
@@ -5179,7 +5274,7 @@ function LiveGameView({ game, onViewPlayer, recording }: { game: LiveGameState; 
           </div>
         </div>
         <div className="lg-team">
-          <h4 className="cs-team-label cs-team-enemy">Enemy team</h4>
+          <h4 className="cs-team-label cs-team-enemy">Enemy team{game.side ? ` · ${game.side === "red" ? "blue" : "red"} side` : ""}</h4>
           <div className="lg-players">
             {sortByPosition(game.enemies).map((p, i) => (
               <LiveGamePlayerCard key={i} p={p} onViewPlayer={onViewPlayer} isEnemy spellCd={spellCd} />
@@ -6373,6 +6468,7 @@ function OverlayApp() {
     const target = state.summoner_name.toLowerCase();
     const targetShort = target.split("#")[0];
     const me = game.allies.find(a => {
+      if (a.is_local) return true;
       const n = a.summoner_name.toLowerCase();
       return n === target || n === targetShort || n.startsWith(targetShort + "#") || n.split("#")[0] === targetShort;
     });
@@ -6406,6 +6502,7 @@ function OverlayApp() {
     const target = state.summoner_name.toLowerCase();
     const targetShort = target.split("#")[0];
     const me = game.allies.find(a => {
+      if (a.is_local) return true;
       const n = a.summoner_name.toLowerCase();
       return n === target || n === targetShort || n.startsWith(targetShort + "#") || n.split("#")[0] === targetShort;
     });
@@ -6485,6 +6582,7 @@ function OverlayApp() {
     const target = state.summoner_name.toLowerCase();
     const targetShort = target.split("#")[0];
     me = game.allies.find(a => {
+      if (a.is_local) return true;
       const n = a.summoner_name.toLowerCase();
       return n === target || n === targetShort || n.startsWith(targetShort + "#") || n.split("#")[0] === targetShort;
     }) ?? null;

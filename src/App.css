@@ -1754,3 +1754,55 @@
 .dprof-legend { font-size: 12px; color: var(--text-secondary); }
 .dprof-note { font-size: 13px; color: var(--text-secondary); line-height: 1.5; }
 .dprof-resist { font-size: 12px; color: var(--text-secondary); }
+
+/* ==== Screen tabs (ViewTabs) ====
+   Every screen is reachable at any time; a dot marks the current phase. */
+.view-tabs {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin: -8px 0 12px; flex-shrink: 0;
+}
+.view-tabs-list { display: inline-flex; gap: 2px; padding: 3px; background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; }
+.view-tab {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px;
+  font: inherit; font-size: 12px; font-weight: 600; color: var(--text-secondary);
+  background: transparent; border: none; border-radius: 7px; cursor: pointer; transition: background .12s ease, color .12s ease;
+}
+.view-tab:hover:not(:disabled) { background: var(--surface-2); color: var(--text-primary); }
+.view-tab.is-on { background: var(--surface-3); color: var(--accent-gold-text); }
+.view-tab:disabled { opacity: .35; cursor: default; }
+.view-tab-live { width: 7px; height: 7px; border-radius: 50%; background: var(--positive); box-shadow: 0 0 0 3px var(--positive-soft); }
+.view-follow { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); cursor: pointer; user-select: none; }
+.view-follow input { accent-color: var(--accent-gold); margin: 0; }
+
+/* ==== In-game screen: denser, and scrollable ====
+   The screen had no scroll container (.app hides overflow), so on most
+   window sizes the bottom — the enemy team rows and the event feed — was cut
+   off. It now scrolls, and spacing and sizes are tightened so the whole
+   screen fits in about 1280×800. */
+.lg-layout { min-height: 0; overflow-y: auto; gap: 10px; padding-bottom: 8px; padding-right: 2px; }
+.lg-layout .q-card { padding: 10px 14px; }
+.lg-state { gap: 10px; grid-template-columns: 170px minmax(0, 1fr) 240px; }
+.lg-state > .q-card { gap: 6px; }
+.lg-timer { font-size: 26px; }
+.lg-obj-row { font-size: 12px; }
+.lane-matchups { gap: 8px; }
+.lane-row { padding: 6px 10px; }
+.lane-diff { font-size: 13px; }
+.lg-layout .bs-panel { gap: 8px; padding: 10px 14px; }
+.lg-layout .bs-strip { gap: 8px; }
+.lg-layout .bs-slot { padding: 7px 6px 6px; gap: 4px; }
+.lg-layout .bs-icon-wrap, .lg-layout .bs-icon { width: 34px; height: 34px; }
+.lg-layout .bs-icon { border-radius: 7px; }
+.lg-teams { gap: 10px; }
+.lg-team .cs-team-label { margin-bottom: 6px; }
+.lg-player { gap: 10px; padding: 5px 12px; }
+.lg-player-info { gap: 1px; }
+.lg-player-name { font-size: 12px; }
+.lg-player-sub { font-size: 11px; gap: 5px; }
+.lg-player-local { background: rgba(200, 155, 60, .07); }
+.lg-player-local .lg-player-name { color: var(--accent-gold-text); }
+.lg-events { padding: 10px 14px; }
+.lg-event { padding: 2px 0; font-size: 12px; }
+.lg-side { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; }
+.lg-side-blue { color: var(--ally); background: rgba(111, 182, 255, .12); }
+.lg-side-red { color: var(--enemy); background: rgba(232, 84, 105, .12); }
