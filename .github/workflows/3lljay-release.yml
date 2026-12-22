@@ -98,10 +98,9 @@ jobs:
           updaterJsonPreferNsis: true
           includeUpdaterJson: false
 
-      # tauri-action cannot pair the installer with its signature when the
-      # product name holds the typographic apostrophe (GitHub renames the
-      # asset to "3lljay.s…"), and then skips latest.json. Write it here from
-      # the uploaded asset name and the local .sig.
+      # latest.json is written here from the uploaded asset name and the
+      # local .sig rather than by tauri-action, which skipped it when the
+      # product name held an apostrophe; this does not depend on the name.
       - name: Publish updater manifest
         shell: pwsh
         env:
