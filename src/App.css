@@ -1767,9 +1767,11 @@
   font: inherit; font-size: 12px; font-weight: 600; color: var(--text-secondary);
   background: transparent; border: none; border-radius: 7px; cursor: pointer; transition: background .12s ease, color .12s ease;
 }
-.view-tab:hover:not(:disabled) { background: var(--surface-2); color: var(--text-primary); }
+.view-tab:hover:not(.is-empty) { background: var(--surface-2); color: var(--text-primary); }
 .view-tab.is-on { background: var(--surface-3); color: var(--accent-gold-text); }
-.view-tab:disabled { opacity: .35; cursor: default; }
+.view-tab.is-empty { color: var(--text-muted); opacity: .45; text-decoration: line-through; text-decoration-color: rgba(255,255,255,.25); cursor: not-allowed; }
+.view-tab.is-empty:hover { background: transparent; color: var(--text-muted); }
+.view-tabs-hint { font-size: 12px; color: var(--accent-gold-text); margin-right: auto; animation: slideUp .2s ease; }
 .view-tab-live { width: 7px; height: 7px; border-radius: 50%; background: var(--positive); box-shadow: 0 0 0 3px var(--positive-soft); }
 .view-follow { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); cursor: pointer; user-select: none; }
 .view-follow input { accent-color: var(--accent-gold); margin: 0; }

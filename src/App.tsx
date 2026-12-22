@@ -2825,23 +2825,59 @@ const VIEW_TABS: { value: View; label: string }[] = [
 
 /** Screen switcher under the header. A dot marks the screen of the current
  *  phase; tabs without data yet are disabled. */
+const CS_KEY = "lastChampSelect";
+const CS_MAX_AGE_MS = 3 * 3600 * 1000;
+
+/** Champion select snapshot from localStorage, if recent enough to be this session's. */
+function loadChampSelect(): AppState | null {
+  try {
+    const raw = localStorage.getItem(CS_KEY);
+    if (!raw) return null;
+    const { at, state } = JSON.parse(raw) as { at: number; state: AppState };
+    return Date.now() - at < CS_MAX_AGE_MS ? state : null;
+  } catch { return null; }
+}
+
+function saveChampSelect(state: AppState) {
+  // Match history is the bulk of the state and the screen does not use it.
+  const slim = { ...state, match_history: [], lp_history: [], goal_history: [] };
+  try { localStorage.setItem(CS_KEY, JSON.stringify({ at: Date.now(), state: slim })); } catch { /* quota */ }
+}
+
+const VIEW_EMPTY: Record<View, string> = {
+  lobby: "",
+  champ_select: "No champion select yet in this session",
+  in_game: "No game yet in this session",
+  post_game: "No finished game yet in this session",
+};
+
 function ViewTabs({ view, phaseView, available, onSelect, follow, onFollow }: {
   view: View; phaseView: View; available: Record<View, boolean>;
   onSelect: (v: View) => void; follow: boolean; onFollow: (on: boolean) => void;
 }) {
+  // A tab without data stays clickable and says why it does not open, rather
+  // than being a disabled button that looks like a broken click.
+  const [hint, setHint] = useState<string | null>(null);
+  useEffect(() => {
+    if (!hint) return;
+    const t = window.setTimeout(() => setHint(null), 3000);
+    return () => window.clearTimeout(t);
+  }, [hint]);
   return (
     <nav className="view-tabs" aria-label="Screens">
       <div className="view-tabs-list" role="tablist">
         {VIEW_TABS.map(t => (
           <button key={t.value} type="button" role="tab" aria-selected={view === t.value}
-            className={`view-tab ${view === t.value ? "is-on" : ""}`}
-            disabled={!available[t.value]} onClick={() => onSelect(t.value)}
-            title={available[t.value] ? undefined : "Nothing to show yet in this session"}>
+            aria-disabled={!available[t.value]}
+            className={`view-tab ${view === t.value ? "is-on" : ""} ${available[t.value] ? "" : "is-empty"}`}
+            onClick={() => { if (available[t.value]) { setHint(null); onSelect(t.value); } else setHint(VIEW_EMPTY[t.value]); }}
+            title={available[t.value] ? undefined : VIEW_EMPTY[t.value]}>
             {phaseView === t.value && t.value !== "lobby" && <span className="view-tab-live" aria-label="current phase" />}
             {t.label}
           </button>
         ))}
       </div>
+      {hint && <span className="view-tabs-hint" role="status">{hint}</span>}
       <label className="view-follow" title="Switch to the new phase's screen automatically when the phase changes">
         <input type="checkbox" checked={follow} onChange={e => onFollow(e.target.checked)} />
         Follow the game
@@ -3018,10 +3054,16 @@ function App() {
   // "Follow the game" is off), but any screen with data can be opened at any
   // time. The backend clears the draft when the game starts and the live
   // game when it ends, so the last copy of each is kept here.
-  const [csState, setCsState] = useState<AppState | null>(null);
+  // The champion select copy is also kept in localStorage, so a restart (or
+  // a crash) during the game does not lose it.
+  const [csState, setCsState] = useState<AppState | null>(loadChampSelect);
   const [lastLive, setLastLive] = useState<LiveGameState | null>(null);
   const [lastPost, setLastPost] = useState<PostGameStats | null>(null);
-  useEffect(() => { if (state.status === "champ_select") setCsState(state); }, [state]);
+  useEffect(() => {
+    if (state.status !== "champ_select") return;
+    setCsState(state);
+    saveChampSelect(state);
+  }, [state]);
   useEffect(() => { if (state.live_game) setLastLive(state.live_game); }, [state.live_game]);
   useEffect(() => { if (state.post_game) setLastPost(state.post_game); }, [state.post_game]);
   // A new champion select starts a new session: drop the previous game's screens.
