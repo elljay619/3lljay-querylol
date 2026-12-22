@@ -1,0 +1,41 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "3lljay’s QueryLoL",
+  "mainBinaryName": "3lljay-querylol",
+  "identifier": "com.3lljay.querylol",
+  "app": {
+    "windows": [
+      {
+        "title": "3lljay's QueryLoL",
+        "width": 1280,
+        "height": 780,
+        "resizable": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
+      },
+      {
+        "label": "overlay",
+        "title": "3lljay's QueryLoL Overlay",
+        "url": "/index.html",
+        "width": 340,
+        "height": 620,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "x": 10,
+        "y": 10
+      }
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/elljay619/3lljay-querylol/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk5NDUyNDQyNDkxQkQ3QUQKUldTdDF4dEpRaVJGbWVzaytZUjlneDIwdVFhTlF0dDczLzB2dkxFRkQvcE1DS21vNkYyVUk2RFYK"
+    }
+  }
+}

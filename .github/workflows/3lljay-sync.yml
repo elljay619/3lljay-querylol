@@ -1,0 +1,54 @@
+# Once a day: if upstream (ishtartec/query-lol-desktop) published a new
+# release tag, merge it into main and publish 3lljay's QueryLoL on top of it.
+# A merge conflict fails the run and changes nothing: GitHub then emails the
+# repository owner, and the merge has to be done by hand.
+name: 3lljay sync upstream
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Merge the latest upstream release
+        id: merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/ishtartec/query-lol-desktop.git
+          git fetch upstream --tags --force
+          TAG=$(git tag -l 'v*' --sort=-v:refname | head -1)
+          echo "Latest upstream release: $TAG"
+          if git merge-base --is-ancestor "$TAG" HEAD; then
+            echo "Already up to date."
+            exit 0
+          fi
+          if ! git merge --no-edit -m "Merge upstream $TAG" "$TAG"; then
+            git diff --name-only --diff-filter=U
+            git merge --abort
+            echo "::error::Merge conflict with upstream $TAG — merge it by hand."
+            exit 1
+          fi
+          # Upstream X.Y.Z -> ours X.Y.(Z*100)
+          V=${TAG#v}; X=${V%%.*}; R=${V#*.}; Y=${R%%.*}; Z=${R#*.}
+          OURS="3lljay-v$X.$Y.$((Z * 100))"
+          if git rev-parse -q --verify "refs/tags/$OURS" >/dev/null; then OURS="3lljay-v$X.$Y.$((Z * 100 + 1))"; fi
+          git push origin HEAD:main
+          git tag "$OURS"
+          git push origin "$OURS"
+          # Pushes made with GITHUB_TOKEN do not trigger workflows; a dispatch does.
+          gh workflow run 3lljay-release.yml -f tag="$OURS"
+          echo "Released $OURS"

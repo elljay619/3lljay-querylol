@@ -1,0 +1,98 @@
+# Builds 3lljay's QueryLoL for Windows and publishes it as a GitHub release,
+# with the signed latest.json the in-app updater reads.
+#
+# Version scheme: upstream X.Y.Z becomes X.Y.(Z*100 + n), n = our own
+# releases on top of that upstream version. Tags are "3lljay-vX.Y.N" so they
+# never collide with upstream's "vX.Y.Z" tags. The version is injected at
+# build time only, so version lines never differ from upstream on main (that
+# would conflict on every upstream release).
+name: 3lljay release
+
+on:
+  push:
+    tags: ["3lljay-v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build, e.g. 3lljay-v0.28.1"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache Tauri bundler tools
+        uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\tauri
+          key: tauri-tools-nsis311-utils053
+
+      # Same prefetch as upstream's build.yml (the bundler's own download is
+      # a single attempt and fails on GitHub 504s).
+      - name: Prefetch NSIS
+        shell: pwsh
+        run: |
+          $tools = Join-Path $env:LOCALAPPDATA 'tauri'
+          New-Item -ItemType Directory -Force $tools | Out-Null
+          function Fetch($url, $out, $algo, $hash) {
+            curl.exe -fL --retry 8 --retry-all-errors --retry-delay 15 --max-time 300 -o $out $url
+            if ($LASTEXITCODE -ne 0) { throw "download failed: $url" }
+            if ((Get-FileHash $out -Algorithm $algo).Hash -ne $hash) { throw "hash mismatch: $url" }
+          }
+          $nsis = Join-Path $tools 'NSIS'
+          if (-not (Test-Path (Join-Path $nsis 'makensis.exe'))) {
+            Fetch 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.11/nsis-3.11.zip' "$tools\nsis.zip" SHA1 'EF7FF767E5CBD9EDD22ADD3A32C9B8F4500BB10D'
+            Expand-Archive "$tools\nsis.zip" -DestinationPath $tools -Force
+            Move-Item (Join-Path $tools 'nsis-3.11') $nsis
+          }
+          $plugin = Join-Path $nsis 'Plugins\x86-unicode\additional'
+          if (-not (Test-Path "$plugin\nsis_tauri_utils.dll")) {
+            New-Item -ItemType Directory -Force $plugin | Out-Null
+            Fetch 'https://github.com/tauri-apps/nsis-tauri-utils/releases/download/nsis_tauri_utils-v0.5.3/nsis_tauri_utils.dll' "$plugin\nsis_tauri_utils.dll" SHA1 '75197FEE3C6A814FE035788D1C34EAD39349B860'
+          }
+
+      - name: Set version from tag
+        shell: pwsh
+        run: |
+          $version = $env:TAG -replace '^3lljay-v', ''
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "bad tag: $env:TAG" }
+          node -e "const f='src-tauri/tauri.windows.conf.json',fs=require('fs');const c=JSON.parse(fs.readFileSync(f,'utf8'));c.version=process.argv[1];fs.writeFileSync(f,JSON.stringify(c,null,2))" $version
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Build and publish
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          args: --bundles nsis
+          tagName: ${{ env.TAG }}
+          releaseName: "3lljay's QueryLoL ${{ env.VERSION }}"
+          releaseBody: |
+            Windows : téléchargez le fichier `-setup.exe` ci-dessous et lancez-le. Les versions suivantes s'installent ensuite depuis l'appli (bandeau « Mettre à jour »).
+            Version modifiée de QueryLoL (https://github.com/ishtartec/query-lol-desktop) — voir le README.
+          releaseDraft: false
+          prerelease: false
+          updaterJsonPreferNsis: true
