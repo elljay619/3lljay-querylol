@@ -844,7 +844,15 @@ async fn poll_loop(
                             log::info!("Auto-apply completed");
                         }
                     }
-                    Err(e) => log::warn!("Failed to fetch champion data: {}", e),
+                    Err(e) => {
+                        // Forget the champion so the next poll fetches again:
+                        // one failed fetch used to leave "Fetching optimal
+                        // build" spinning for the rest of champion select.
+                        // fetch_champion_data already backs off (~5 s) between
+                        // its own attempts, so this cannot hammer OP.GG.
+                        log::warn!("Failed to fetch champion data: {} — retrying", e);
+                        last_champion_id = 0;
+                    }
                 }
             }
 

@@ -1783,7 +1783,10 @@
    screen fits in about 1280×800. */
 .lg-layout { min-height: 0; overflow-y: auto; gap: 10px; padding-bottom: 8px; padding-right: 2px; }
 .lg-layout .q-card { padding: 10px 14px; }
-.lg-state { gap: 10px; grid-template-columns: 170px minmax(0, 1fr) 240px; }
+.lg-state { gap: 10px; grid-template-columns: 160px minmax(0, 1fr) 220px 230px; }
+/* Enemy damage split (same TeamDamageBar as the champ select Threats panel). */
+.lg-state-dmg .csel-dmg { margin: 0; }
+@media (max-width: 1100px) { .lg-state { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
 .lg-state > .q-card { gap: 6px; }
 .lg-timer { font-size: 26px; }
 .lg-obj-row { font-size: 12px; }

@@ -1,5 +1,4 @@
 import { Fragment, useEffect, useLayoutEffect, useState, useRef, useMemo } from "react";
-import { getLang, setLang, tr, type Lang } from "./i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { parseItemStats, emptyItemStats, type ItemStats } from "./itemStats";
 import { Toggle, Segmented, Select, GearIcon, useDismiss, SectionLabel, Badge, CheckIcon, WarnIcon } from "./ui";
@@ -2890,7 +2889,6 @@ function titleCase(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
 }
 
-const LANGUAGES = [{ value: "en", label: "English" }, { value: "fr", label: "Français" }];
 const OVERLAY_POSITIONS = [
   { value: "top-left", label: "Top-left" }, { value: "top-right", label: "Top-right" },
   { value: "bottom-left", label: "Bottom-left" }, { value: "bottom-right", label: "Bottom-right" },
@@ -2947,11 +2945,6 @@ function SettingsMenu({ state, overlayPos, onOverlayPos }: {
             </div>
           )}
           <div className="settings-group">
-            <div className="settings-row">
-              <span className="settings-row-label">Language</span>
-              <Select label="Language" value={getLang()} options={LANGUAGES}
-                onChange={(lang) => setLang(lang as Lang)} />
-            </div>
             <div className="settings-row">
               <span className="settings-row-label">Region <span className="settings-row-hint">for OP.GG data</span></span>
               <Select label="Region" value={state.region} options={REGIONS}
@@ -5150,7 +5143,7 @@ function useAlertManager(
         time: gameTime,
       }, ...prev].slice(0, 5));
       if (!opts.noSpeak) {
-        invoke("speak", { text: tr(opts.speak ?? text) }).catch(() => {});
+        invoke("speak", { text: opts.speak ?? text }).catch(() => {});
       }
     },
   }), [setAlerts]);
@@ -5270,6 +5263,10 @@ function LiveGameView({ game, onViewPlayer, recording, ended }: { game: LiveGame
               </div>
             </>
           ) : <span className="lg-state-empty">Waiting for the game to load…</span>}
+        </div>
+        <div className="q-card lg-state-dmg">
+          <h3 className="q-label">Enemy damage</h3>
+          <TeamDamageBar ids={game.enemies.filter(e => e.champion_id > 0).map(e => e.champion_id)} />
         </div>
         <div className="q-card lg-state-obj">
           <h3 className="q-label">Objectives</h3>
@@ -6530,7 +6527,7 @@ function OverlayApp() {
           const gameTime = ld.game_time;
           if (gameTime - recallTtsCd.current >= 90) {
             recallTtsCd.current = gameTime;
-            invoke("speak", { text: tr(`Recall ready, ${item.name}`) }).catch(() => {});
+            invoke("speak", { text: `Recall ready, ${item.name}` }).catch(() => {});
           }
         }
         break;
@@ -6564,7 +6561,7 @@ function OverlayApp() {
     const ratio = me.live.ward_score / targetVision;
     if (ratio < 0.5 && gameTime - visionTtsCd.current > 180) {
       visionTtsCd.current = gameTime;
-      invoke("speak", { text: tr("Place wards") }).catch(() => {});
+      invoke("speak", { text: "Place wards" }).catch(() => {});
     }
   }, [state]);
 
@@ -6579,7 +6576,7 @@ function OverlayApp() {
     for (const s of spawns) {
       if (s.eta > 0 && s.eta <= 30 && !objSpoken.has(s.spawnTime)) {
         objSpoken.add(s.spawnTime);
-        invoke("speak", { text: tr(`${s.label} spawning in 30 seconds`) }).catch(() => {});
+        invoke("speak", { text: `${s.label} spawning in 30 seconds` }).catch(() => {});
       }
     }
   }, [state]);

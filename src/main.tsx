@@ -1,13 +1,11 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { initI18n } from "./i18n";
 
 async function init() {
   const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
   const label = getCurrentWebviewWindow().label;
 
   const { default: Component } = await import("./App");
-  initI18n();
 
   // Force overlay detection via a global flag before rendering
   (window as any).__QUERYLOL_OVERLAY__ = label === "overlay";
