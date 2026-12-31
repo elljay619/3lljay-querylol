@@ -1,8 +1,19 @@
 use crate::models::*;
 use log::{info, warn};
 use serde::de::DeserializeOwned;
+use crate::advisor::{LaneChampion, Matchups, LANES};
 use std::collections::HashMap;
-use std::time::Duration;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+type Cache<T> = LazyLock<Mutex<HashMap<String, (Instant, Arc<T>)>>>;
+
+/// The draft changes every few seconds and asks for the same pages again.
+fn cached<T>(cache: &Cache<T>, url: &str) -> Option<Arc<T>> {
+    cache.lock().unwrap().get(url)
+        .filter(|(at, _)| at.elapsed() < Duration::from_secs(30 * 60))
+        .map(|(_, v)| v.clone())
+}
 
 const OPGG_API_BASE: &str = "https://lol-api-champion.op.gg/api";
 
@@ -135,7 +146,9 @@ fn parse_tier_list(body: &str) -> Result<OpggTierListResponse, String> {
 
 /// Fetch the tier list with bounded retries, detailed error logging, and
 /// per-champion lenient parsing. Shared by all tier-list consumers.
-async fn fetch_tier_list_response(url: &str) -> Result<OpggTierListResponse, String> {
+async fn fetch_tier_list_response(url: &str) -> Result<Arc<OpggTierListResponse>, String> {
+    static CACHE: Cache<OpggTierListResponse> = LazyLock::new(Default::default);
+    if let Some(hit) = cached(&CACHE, url) { return Ok(hit); }
     const MAX_ATTEMPTS: u32 = 3;
     let backoffs_ms = [600u64, 1500, 3000];
     let mut last_err = String::new();
@@ -161,6 +174,8 @@ async fn fetch_tier_list_response(url: &str) -> Result<OpggTierListResponse, Str
                 if attempt > 0 {
                     info!("OP.GG tier list parsed on attempt {} for {}", attempt + 1, url);
                 }
+                let parsed = Arc::new(parsed);
+                CACHE.lock().unwrap().insert(url.to_string(), (Instant::now(), parsed.clone()));
                 return Ok(parsed);
             }
             Err(e) => {
@@ -549,6 +564,97 @@ pub async fn fetch_counters(
         }
     }
     Ok(counters)
+}
+
+/// The OP.GG rank filter for a League rank. The very top has too few games of
+/// its own, so it shares Master and above.
+pub fn rank_filter(tier: &str) -> &'static str {
+    match tier.to_ascii_uppercase().as_str() {
+        "IRON" => "iron", "BRONZE" => "bronze", "SILVER" => "silver", "PLATINUM" => "platinum",
+        "EMERALD" => "emerald", "DIAMOND" => "diamond",
+        "MASTER" | "GRANDMASTER" | "CHALLENGER" => "master_plus",
+        _ => "gold",
+    }
+}
+
+/// What a game of another rank or of the last patch counts for, next to one of
+/// the player's rank. Matchups differ less between ranks than the luck of a
+/// single rank's few games, so leaving those out would only add noise.
+const OTHER_GAMES: f64 = 0.4;
+
+/// The patch before this one. The first of a season has none here: the last
+/// number of the season before is not known.
+fn previous_patch(version: &str) -> Option<String> {
+    let (season, patch) = version.split_once('.')?;
+    let patch: u32 = patch.parse().ok()?;
+    (patch > 1).then(|| format!("{}.{:02}", season, patch - 1))
+}
+
+/// Adds up a champion's matchups: at the player's rank, at every rank (which
+/// has those same games in it) and at every rank in the last patch.
+fn pool(own: &[OpggCounter], all: &[OpggCounter], last_patch: &[OpggCounter]) -> Matchups {
+    let mut out = Matchups::new();
+    let mut mine: HashMap<i64, (i64, i64)> = HashMap::new();
+    for c in own.iter().filter(|c| c.play > 0) {
+        mine.insert(c.champion_id, (c.win, c.play));
+        out.entry(c.champion_id).or_default().add(c.win, c.play, 1.0);
+    }
+    for c in all {
+        let (win, play) = mine.get(&c.champion_id).copied().unwrap_or_default();
+        // The two pages may be from different hours: never below zero.
+        let games = (c.play - play).max(0);
+        if games > 0 { out.entry(c.champion_id).or_default().add((c.win - win).clamp(0, games), games, OTHER_GAMES); }
+    }
+    for c in last_patch.iter().filter(|c| c.play > 0) {
+        out.entry(c.champion_id).or_default().add(c.win, c.play, OTHER_GAMES);
+    }
+    out
+}
+
+/// A champion's record against each lane opponent, worldwide. The player's
+/// rank (see `rank_filter`) counts most, but alone it leaves many matchups
+/// with less than a hundred games.
+pub async fn fetch_matchups(rank: &str, champion_id: i64, position: &str) -> Result<Arc<Matchups>, String> {
+    static CACHE: Cache<Matchups> = LazyLock::new(Default::default);
+    let page = format!("{}/global/champions/ranked/{}/{}", OPGG_API_BASE, champion_id, position);
+    let key = format!("{page}?tier={rank}");
+    if let Some(hit) = cached(&CACHE, &key) { return Ok(hit); }
+    let all_url = format!("{page}?tier=all");
+    let (own, all) = tokio::join!(fetch_json_with_retry::<OpggResponse>(&key), fetch_json_with_retry::<OpggResponse>(&all_url));
+    let complete = own.is_ok() && all.is_ok();
+    let version = match (&own, &all) {
+        (Ok(page), _) | (_, Ok(page)) => page.meta.version.clone(),
+        (Err(e), _) => return Err(e.clone()),
+    };
+    let last_patch = match previous_patch(&version) {
+        Some(v) => fetch_json_with_retry::<OpggResponse>(&format!("{all_url}&version={v}")).await
+            .map_err(|e| log::warn!("No matchups of patch {}: {}", v, e)).ok(),
+        None => None,
+    };
+    let counters = |page: Option<OpggResponse>| page.map_or(vec![], |p| p.data.counters);
+    let matchups = Arc::new(pool(&counters(own.ok()), &counters(all.ok()), &counters(last_patch)));
+    if complete { CACHE.lock().unwrap().insert(key, (Instant::now(), matchups.clone())); }
+    Ok(matchups)
+}
+
+/// Every champion played in a lane, and how each champion splits its games
+/// between lanes, worldwide at one rank.
+pub async fn fetch_lanes(rank: &str, position: &str) -> Result<(Vec<LaneChampion>, HashMap<i64, [f64; 5]>), String> {
+    let data = fetch_tier_list_response(&format!("{}/global/champions/ranked?tier={}", OPGG_API_BASE, rank)).await?;
+    let mut lane = vec![];
+    let mut rates = HashMap::new();
+    for champ in &data.data {
+        let mut split = [0.0; 5];
+        for p in &champ.positions {
+            let name = p.name.to_lowercase();
+            if name == position {
+                lane.push(LaneChampion { id: champ.id, win_rate: p.stats.win_rate, pick_rate: p.stats.pick_rate });
+            }
+            if let Some(i) = LANES.iter().position(|(_, opgg)| name == *opgg) { split[i] = p.stats.role_rate; }
+        }
+        rates.insert(champ.id, split);
+    }
+    Ok((lane, rates))
 }
 
 /// Fetch game_lengths data for a champion to analyze early/late power.

@@ -37,6 +37,10 @@ pub struct DraftPlayer {
     pub champion_id: i64,
     pub position: String,
     pub is_local: bool,
+    /// `position` was guessed from how often the champion plays each lane
+    /// (`advisor::estimate_lanes`), not reported by the client.
+    #[serde(default)]
+    pub position_estimated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,6 +87,9 @@ pub struct AppState {
     pub ranked: Option<RankedInfo>,
     pub lp_history: Vec<crate::config::LpEntry>,
     pub ban_suggestions: Vec<BanSuggestion>,
+    /// Pick and ban advice from the player's mastery and lane matchups.
+    #[serde(default)]
+    pub advice: Option<crate::advisor::PickAdvice>,
     pub ban_phase_active: bool,
     pub comfort_picks: Vec<ComfortPick>,
     pub match_history: Vec<MatchHistoryEntry>,
@@ -251,6 +258,7 @@ impl Default for AppState {
             ranked: None,
             lp_history: vec![],
             ban_suggestions: vec![],
+            advice: None,
             ban_phase_active: false,
             comfort_picks: vec![],
             match_history: vec![],
@@ -323,6 +331,15 @@ pub struct ChampSelectAction {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpggResponse {
     pub data: OpggChampionData,
+    #[serde(default)]
+    pub meta: OpggMeta,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct OpggMeta {
+    /// The patch, as in "16.24".
+    #[serde(default)]
+    pub version: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -502,6 +519,9 @@ pub struct OpggPositionStats {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpggPositionWinRate {
+    /// Share of the champion's games played in this lane.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub role_rate: f64,
     #[serde(default, deserialize_with = "null_as_default")]
     pub win_rate: f64,
     #[serde(default, deserialize_with = "null_as_default")]

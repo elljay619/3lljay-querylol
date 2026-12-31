@@ -1,4 +1,5 @@
 import gameData from "./game-data.json";
+import { PickAdvisor, BanAdvisor, type PickAdvice } from "./PickAdvisor";
 import { Fragment, useEffect, useLayoutEffect, useState, useRef, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { parseItemStats, emptyItemStats, type ItemStats } from "./itemStats";
@@ -382,6 +383,7 @@ interface AppState {
   ranked: RankedInfo | null;
   lp_history: LpEntry[];
   ban_suggestions: BanSuggestion[];
+  advice?: PickAdvice | null;
   comfort_picks: ComfortPick[];
   prediction: GamePrediction | null;
   match_history: MatchHistoryEntry[];
@@ -2538,8 +2540,8 @@ function RuneIcon({ id, size = 28 }: { id: number; size?: number }) {
 /** The champion select screen, drawn from an `AppState` snapshot so it can
  *  still be opened from the view tabs once the game has started (the backend
  *  clears the draft at that point). */
-function ChampSelectView({ state, runesLoaded, onError }: {
-  state: AppState; runesLoaded: boolean; onError: (msg: string) => void;
+function ChampSelectView({ state, runesLoaded, onError, champions }: {
+  state: AppState; runesLoaded: boolean; onError: (msg: string) => void; champions: ChampionMap;
 }) {
   const championInfo = useChampionName(state.champion_id);
   const hasChampion = state.champion_id && state.champion_id > 0 && championInfo;
@@ -2587,7 +2589,7 @@ function ChampSelectView({ state, runesLoaded, onError }: {
                   ))}
               </div>
             </div>
-          ) : !state.champion_locked && rankedRecs.length > 0 && (
+          ) : !state.champion_locked && !state.advice && rankedRecs.length > 0 && (
             <div className="cs-recs-bar cs-recs-bar-v2">
               <span className="cs-recs-label">Recommended</span>
               <div className="cs-recs-scroll">
@@ -2633,8 +2635,12 @@ function ChampSelectView({ state, runesLoaded, onError }: {
 
             {/* Center: Build */}
             <div className="cs-center">
+              {state.advice && !state.champion_locked && !isAram && (
+                <PickAdvisor advice={state.advice} champions={champions} iconUrl={championIconUrl} splashUrl={splashUrl}
+                  onPick={id => invoke("pick_champion", { championId: id }).catch(() => onError("It is not your turn to pick yet."))} />
+              )}
 
-              {!hasChampion && (
+              {!hasChampion && !(state.advice && !state.champion_locked && !isAram) && (
                 <div className="cs-empty">
                   <div className="pulse-ring pulse-ring-sm" />
                   <p className="waiting-text">Pick a champion...</p>
@@ -2750,7 +2756,10 @@ function ChampSelectView({ state, runesLoaded, onError }: {
                 )}
 
                 {/* Ban suggestions under enemies */}
-                {!hasChampion && state.ban_phase_active && state.ban_suggestions.length > 0 && (
+                {state.ban_phase_active && !isAram && state.advice?.bans && state.advice.bans.length > 0 ? (
+                  <BanAdvisor bans={state.advice.bans} lane={state.advice.position} champions={champions} iconUrl={championIconUrl}
+                    onBan={id => invoke("ban_champion", { championId: id }).catch(() => onError("It is not your turn to ban yet."))} />
+                ) : !hasChampion && state.ban_phase_active && state.ban_suggestions.length > 0 && (
                   <div style={{ marginTop: 12 }}>
                     <h4 className="cs-team-label cs-team-enemy">Suggested bans</h4>
                     {state.ban_suggestions.map(ban => (
@@ -3212,7 +3221,7 @@ function App() {
 
       {/* Champ select */}
       {isConnected && shownView === "champ_select" && csState && (
-        <ChampSelectView state={csState} runesLoaded={runesLoaded} onError={showError} />
+        <ChampSelectView state={csState} runesLoaded={runesLoaded} onError={showError} champions={champMap} />
       )}
 
       {/* Post-game summary */}

@@ -1,4 +1,4 @@
-> **3lljay's QueryLoL** — a personal modified build, based on [QueryLoL](https://github.com/ishtartec/query-lol-desktop) by Sergio Rodriguez (MIT licence, see LICENSE). Changes: screen tabs instead of phase-imposed views, red-side team detection fix, compact scrollable in-game screen, upstream auto-update disabled.
+> **3lljay's QueryLoL** — a personal modified build, based on [QueryLoL](https://github.com/ishtartec/query-lol-desktop) by Sergio Rodriguez (MIT licence, see LICENSE). Changes: screen tabs instead of phase-imposed views, red-side team detection fix, compact scrollable in-game screen with the enemy AD/AP split, its own signed updates, personal ban suggestions. The pick advisor (mastery + lane matchups), real summoner spell cooldowns and full-value lane gold are adapted from [victorcarmo2003's work](https://github.com/ishtartec/query-lol-desktop/pull/9), without its native in-game HUD.
 
 # QueryLoL Desktop
 
