@@ -545,7 +545,7 @@ pub async fn get_end_of_game_stats(creds: &LcuCredentials) -> Result<PostGameSta
     }
 
     info!("Post-game stats parsed: {} teams, duration: {}s, gameId: {}", teams.len(), game_duration_secs, game_id);
-    Ok(PostGameStats { teams, game_duration_secs, game_id, gold_timeline: vec![], death_events: vec![], mistakes: vec![] })
+    Ok(PostGameStats { teams, game_duration_secs, game_id, gold_timeline: vec![], death_events: vec![], mistakes: vec![], lp_change: None })
 }
 
 /// Hover a champion for the current pick or ban. Never locks it in: Riot's
@@ -1397,7 +1397,7 @@ pub async fn get_match_details(creds: &LcuCredentials, game_id: i64) -> Result<P
             }
         };
 
-    Ok(PostGameStats { teams, game_duration_secs, game_id, gold_timeline, death_events, mistakes: vec![] })
+    Ok(PostGameStats { teams, game_duration_secs, game_id, gold_timeline, death_events, mistakes: vec![], lp_change: None })
 }
 
 /// participantId -> team / identity / champion for one match, plus which side

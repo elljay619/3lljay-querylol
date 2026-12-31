@@ -143,6 +143,34 @@ pub struct PostGameStats {
     /// Empty for past matches opened from history: the LCU keeps no trace.
     #[serde(default)]
     pub mistakes: Vec<Mistake>,
+    /// Solo queue LP won or lost, once the client has updated them; None
+    /// for other queues and past matches.
+    #[serde(default)]
+    pub lp_change: Option<LpChange>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LpChange {
+    /// LP gained (negative when lost), across a promotion or demotion too.
+    pub delta: i64,
+    pub tier: String,
+    pub rank: String,
+    pub lp: i64,
+    /// The division changed (promoted or demoted).
+    pub division_changed: bool,
+}
+
+/// A rank as one number of LP, so changes across divisions can be counted:
+/// 400 a tier, 100 a division; Master and above share one LP ladder.
+pub fn ladder_lp(tier: &str, rank: &str, lp: i64) -> i64 {
+    const TIERS: [&str; 7] = ["IRON", "BRONZE", "SILVER", "GOLD", "PLATINUM", "EMERALD", "DIAMOND"];
+    match TIERS.iter().position(|t| t.eq_ignore_ascii_case(tier)) {
+        Some(i) => {
+            let division = match rank { "I" => 3, "II" => 2, "III" => 1, _ => 0 };
+            i as i64 * 400 + division * 100 + lp
+        }
+        None => 2800 + lp,
+    }
 }
 
 /// A verifiable inefficiency in the local player's own game.
@@ -917,4 +945,21 @@ pub struct SmurfAnalysis {
     pub win_rate: f64,
     pub avg_kda: f64,
     pub unique_champions: i64,
+}
+
+#[cfg(test)]
+mod lp_tests {
+    use super::ladder_lp;
+
+    #[test]
+    fn lp_change_across_divisions() {
+        // Bronze III 38 LP → Bronze III 56 LP: +18.
+        assert_eq!(ladder_lp("BRONZE", "III", 56) - ladder_lp("BRONZE", "III", 38), 18);
+        // Bronze III 90 → Bronze II 10 (promotion, +20).
+        assert_eq!(ladder_lp("BRONZE", "II", 10) - ladder_lp("BRONZE", "III", 90), 20);
+        // Silver IV 5 → Bronze I 80 (demotion, -25).
+        assert_eq!(ladder_lp("BRONZE", "I", 80) - ladder_lp("SILVER", "IV", 5), -25);
+        // Diamond I 95 → Master 15: +20.
+        assert_eq!(ladder_lp("MASTER", "I", 15) - ladder_lp("DIAMOND", "I", 95), 20);
+    }
 }

@@ -645,6 +645,9 @@ async fn poll_loop(
     // Read again on every champion select: both change between games.
     let mut mastery = std::collections::HashMap::new();
     let mut pickable = std::collections::HashSet::new();
+    // Solo queue rank before the game that just ended, and polls left to see
+    // the client update it for the post-game LP change.
+    let mut lp_watch: Option<(models::RankedInfo, u32)> = None;
 
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -1209,6 +1212,15 @@ async fn poll_loop(
                         }
                         stats.mistakes = detect_mistakes(&s);
                         timeline_backfill_tries = 0;
+                        // Solo queue only: that is the rank the header shows.
+                        let queue_id = match lcu::get_current_queue(&creds).await.map(|(id, _)| id) {
+                            Ok(id) if id > 0 => id,
+                            _ => s.live_game.as_ref().map(|g| g.queue_id).unwrap_or(0),
+                        };
+                        lp_watch = match (&s.ranked, queue_id) {
+                            (Some(r), 420) if r.tier != "UNRANKED" => Some((r.clone(), 40)),
+                            _ => None,
+                        };
                         // Check the game against the active goal. The queue comes
                         // from the gameflow session, falling back to the one seen
                         // when the game started in case it is gone by EndOfGame.
@@ -1249,7 +1261,44 @@ async fn poll_loop(
                     Err(e) => log::warn!("Failed to fetch post-game stats: {}", e),
                 }
             } else {
-                // Already in post-game. Retry the backfill until the LCU has
+                // Already in post-game. Watch for the LP update (it lands a
+                // few seconds after the game), every third poll for ~2 min.
+                if let Some((before, left)) = lp_watch.as_mut() {
+                    *left -= 1;
+                    if *left % 3 == 0 {
+                        if let Ok(after) = lcu::get_ranked_stats(&creds).await {
+                            if after.lp != before.lp || after.tier != before.tier || after.rank != before.rank {
+                                let change = models::LpChange {
+                                    delta: models::ladder_lp(&after.tier, &after.rank, after.lp) - models::ladder_lp(&before.tier, &before.rank, before.lp),
+                                    tier: after.tier.clone(), rank: after.rank.clone(), lp: after.lp,
+                                    division_changed: after.tier != before.tier || after.rank != before.rank,
+                                };
+                                log::info!("LP change after the game: {:+}", change.delta);
+                                if let Some(ref mut pg) = s.post_game { pg.lp_change = Some(change); }
+                                // The lobby records LP only when it differs from
+                                // `s.ranked`, so record it here now.
+                                s.lp_history.push(config::LpEntry {
+                                    timestamp: std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .unwrap_or_default()
+                                        .as_millis() as i64,
+                                    lp: after.lp,
+                                    tier: after.tier.clone(),
+                                    rank: after.rank.clone(),
+                                });
+                                if s.lp_history.len() > 50 {
+                                    s.lp_history = s.lp_history[s.lp_history.len() - 50..].to_vec();
+                                }
+                                save_config(&app_handle, &s);
+                                s.ranked = Some(after);
+                                let _ = app_handle.emit("app-state-changed", s.clone());
+                                *left = 0;
+                            }
+                        }
+                    }
+                    if *left == 0 { lp_watch = None; }
+                }
+                // Retry the backfill until the LCU has
                 // indexed the match, so the user does not have to leave and
                 // re-open the game to see the chart.
                 let pending = s.post_game.as_ref()
@@ -1631,6 +1680,19 @@ async fn get_matchup_record(
     Ok(matchups::record(&creds, &history, champion_id, enemy_champion_id).await)
 }
 
+/// The lane opponent of each of these games from the loaded match history,
+/// keyed by game id (see `matchups::lane_opponents`).
+#[tauri::command]
+async fn get_lane_opponents(
+    game_ids: Vec<i64>,
+    state: tauri::State<'_, SharedState>,
+) -> Result<std::collections::HashMap<i64, i64>, String> {
+    let creds = lcu::read_lockfile().ok_or("League client not found")?;
+    let games: Vec<models::MatchHistoryEntry> = state.lock().await.match_history.iter()
+        .filter(|g| game_ids.contains(&g.game_id)).cloned().collect();
+    Ok(matchups::lane_opponents(&creds, &games).await)
+}
+
 #[tauri::command]
 async fn swap_aram_bench(champion_id: i64) -> Result<(), String> {
     let creds = lcu::read_lockfile().ok_or("League client not found")?;
@@ -1795,6 +1857,7 @@ pub fn run() {
             get_matchup_notes,
             set_matchup_note,
             get_matchup_record,
+            get_lane_opponents,
         ])
         .setup(|app| {
             // A crash or forced quit mid-game leaves a video with no metadata.

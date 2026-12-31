@@ -46,6 +46,23 @@ async fn lineup(creds: &LcuCredentials, game_id: i64) -> Option<Vec<LineupPlayer
     }
 }
 
+/// The lane opponent's champion in each of these past games: the enemy with
+/// the player's own derived position. Summoner's Rift games only; a game
+/// whose lineup cannot be read, or without a clear opponent, is left out.
+pub async fn lane_opponents(creds: &LcuCredentials, games: &[MatchHistoryEntry]) -> HashMap<i64, i64> {
+    let mut out = HashMap::new();
+    for g in games.iter().filter(|g| has_lanes(&g.game_mode)) {
+        let Some(players) = lineup(creds, g.game_id).await else { continue };
+        let Some(me) = players.iter().find(|p| p.champion_id == g.champion_id && (g.team_id == 0 || p.team_id == g.team_id)) else { continue };
+        if me.position.is_empty() { continue; }
+        let mut theirs = players.iter().filter(|p| p.team_id != me.team_id && p.position == me.position);
+        if let (Some(enemy), None) = (theirs.next(), theirs.next()) {
+            out.insert(g.game_id, enemy.champion_id);
+        }
+    }
+    out
+}
+
 fn add(stats: &mut RecordStats, g: &MatchHistoryEntry) {
     stats.games += 1;
     if g.win { stats.wins += 1; }

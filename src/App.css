@@ -1811,3 +1811,28 @@
 .lg-side { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; }
 .lg-side-blue { color: var(--ally); background: rgba(111, 182, 255, .12); }
 .lg-side-red { color: var(--enemy); background: rgba(232, 84, 105, .12); }
+
+/* In game: the lane plan and skill order from champ select (LiveLanePanel). */
+.lg-lane { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 12px 22px; padding: 12px 14px; }
+.lg-lane > :only-child { grid-column: 1 / -1; }
+.lg-lane .csel-lane-head { margin-bottom: 6px; }
+.lg-lane .lg-lane-strip { grid-template-columns: repeat(18, minmax(0, 1fr)); gap: 3px; }
+.lg-lane .lg-lane-strip .csel-lv { padding: 3px 0; min-height: 0; cursor: default; }
+.lg-lane .csel-detail { margin-top: 6px; }
+.lg-lane-next { color: var(--text-muted); }
+.lg-lv-past { opacity: .45; }
+.lg-skill-now { outline: 2px solid var(--accent-gold); outline-offset: 1px; border-radius: 4px; }
+.lg-skill-tip { margin-left: auto; font-size: 12px; color: var(--text-secondary); display: inline-flex; align-items: center; gap: 5px; }
+.lg-skill-key { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 4px; font-size: 10px; color: #0a0e13; }
+@media (max-width: 1100px) { .lg-lane { grid-template-columns: minmax(0, 1fr); } }
+
+/* Post-game: solo queue LP won or lost (LpChangeBadge). */
+.pg-lp { display: inline-flex; align-items: baseline; gap: 8px; padding: 3px 10px; border-radius: 999px; font-size: 13px; font-variant-numeric: tabular-nums; background: var(--surface-3); }
+.pg-lp b { font-weight: 800; }
+.pg-lp span { font-size: 12px; color: var(--text-secondary); }
+.pg-lp-up b { color: var(--positive); }
+.pg-lp-down b { color: var(--negative); }
+
+/* Match history: lane opponent (useLaneOpponents). */
+.mh-vs { display: inline-flex; align-items: center; gap: 5px; min-width: 52px; font-size: 11px; color: var(--text-muted); }
+.mh-vs img { border-radius: 6px; }

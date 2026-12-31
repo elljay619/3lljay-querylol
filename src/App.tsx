@@ -141,6 +141,8 @@ interface PostGameStats {
   death_events: DeathImpact[];
   /** From the live trace when the game ends; empty for past matches. */
   mistakes: Mistake[];
+  /** Solo queue LP won or lost, once the client has updated them. */
+  lp_change?: { delta: number; tier: string; rank: string; lp: number; division_changed: boolean } | null;
 }
 
 interface MatchHistoryEntry {
@@ -1696,7 +1698,14 @@ const SHARD_ICON_BASE = "https://raw.communitydragon.org/latest/plugins/rcp-be-l
 // --- Data Dragon cache ---
 
 interface RuneData { id: number; name: string; icon: string; shortDesc: string; }
-interface ItemData { name: string; description: string; plaintext: string; gold: number; stats: ItemStats; }
+interface ItemData {
+  name: string; description: string; plaintext: string; gold: number; stats: ItemStats;
+  /** Components it is built from. */
+  from: number[];
+  /** Upgrades it builds into; empty for finished items. */
+  into: number[];
+  boots: boolean;
+}
 
 interface ChampBase { armor: number; armorPerLevel: number; spellblock: number; spellblockPerLevel: number; }
 let championCache: Record<string, { key: string; name: string; base: ChampBase }> | null = null;
@@ -1755,6 +1764,8 @@ async function loadItemData() {
       byId[id] = {
         name: item.name, description: item.description || "", plaintext: item.plaintext || "",
         gold: item.gold?.total || 0, stats: parseItemStats(item.description || ""),
+        from: (item.from ?? []).map(Number), into: (item.into ?? []).map(Number),
+        boots: (item.tags ?? []).includes("Boots"),
       };
     }
     itemCache = byId;
@@ -1782,25 +1793,47 @@ interface BuildSlot {
 // Builds the ordered display sequence: boots + core items (up to 4).
 // Starter is omitted — it's a transient phase-0 buy. Boots[0] is treated as
 // the typical primary boot pick. Core items keep OP.GG order.
+//
+// It follows what was actually bought: any finished boots fill the boots
+// slot, a finished legendary off the plan takes the place of the next core
+// item (the rest of the plan moves on), and the components already in the
+// bag count towards the next item's price.
 function computeBuildSequence(
   build: ChampionBuild | null | undefined,
   ownedItems: number[],
   currentGold: number,
 ): BuildSlot[] {
   if (!build) return [];
-  const slots: { id: number; category: BuildSlotCategory }[] = [];
-  if (build.boots[0]) slots.push({ id: build.boots[0], category: "boots" });
-  for (const id of build.core_items.slice(0, 4)) {
-    slots.push({ id, category: "core" });
-  }
+  const plan: { id: number; category: BuildSlotCategory }[] = [];
+  if (build.boots[0]) plan.push({ id: build.boots[0], category: "boots" });
+  for (const id of build.core_items.slice(0, 4)) plan.push({ id, category: "core" });
+
   const owned = new Set(ownedItems);
+  const planned = new Set(plan.map(s => s.id));
+  // Bought boots past the plain ones (300), and finished legendaries.
+  const boughtBoots = ownedItems.find(id => { const d = getItemData(id); return !!d?.boots && d.gold > 300; });
+  const offPlan = ownedItems.filter(id => {
+    if (planned.has(id)) return false;
+    const d = getItemData(id);
+    return !!d && !d.boots && d.into.length === 0 && d.gold >= 2000;
+  });
+
+  const slots = plan.map(s => {
+    if (owned.has(s.id)) return { ...s, owned: true };
+    if (s.category === "boots" && boughtBoots) return { id: boughtBoots, category: s.category, owned: true };
+    if (s.category === "core" && offPlan.length > 0) return { id: offPlan.shift()!, category: s.category, owned: true };
+    return { ...s, owned: false };
+  });
+
+  // Components in the bag that are not finished items of the plan.
+  const bag = ownedItems.filter(id => !slots.some(s => s.owned && s.id === id));
   let nextAssigned = false;
   return slots.map(s => {
     const item = getItemData(s.id);
     const name = item?.name ?? "";
     const goldCost = item?.gold ?? 0;
     let state: BuildSlotState;
-    if (owned.has(s.id)) {
+    if (s.owned) {
       state = "owned";
     } else if (!nextAssigned) {
       state = "next";
@@ -1810,12 +1843,25 @@ function computeBuildSequence(
     }
     const out: BuildSlot = { id: s.id, name, goldCost, state, category: s.category };
     if (state === "next" && goldCost > 0) {
-      const need = Math.max(0, goldCost - currentGold);
+      const left = remainingCost(s.id, [...bag]);
+      const need = Math.max(0, left - currentGold);
       out.goldNeeded = Math.ceil(need);
-      out.progressPct = Math.min(100, Math.round((currentGold / goldCost) * 100));
+      out.progressPct = Math.min(100, Math.round(((goldCost - left + currentGold) / goldCost) * 100));
     }
     return out;
   });
+}
+
+/** What is left to pay for an item, using up the components already in the
+ * bag (each counts once). */
+function remainingCost(id: number, bag: number[]): number {
+  const at = bag.indexOf(id);
+  if (at >= 0) { bag.splice(at, 1); return 0; }
+  const item = getItemData(id);
+  if (!item) return 0;
+  let cost = item.gold;
+  for (const part of item.from) cost -= (getItemData(part)?.gold ?? 0) - remainingCost(part, bag);
+  return Math.max(0, cost);
 }
 
 // --- Threat-response suggestion ---
@@ -4232,6 +4278,7 @@ function MatchHistoryView({ history, recordingFor, onWatch }: {
   else if (modeFilter === "aram") modeFiltered = modeFiltered.filter(m => m.queue_id === 450 || m.queue_id === 900 || m.game_mode === "ARAM");
   const filtered = champFilter ? modeFiltered.filter(m => m.champion_id === champFilter) : modeFiltered;
   const visible = showAll ? filtered : filtered.slice(0, 10);
+  const opponents = useLaneOpponents(visible.map(m => m.game_id));
   // Practice Tool games stay in the list but count for nothing.
   const played = filtered.filter(m => !isPractice(m));
 
@@ -4282,7 +4329,7 @@ function MatchHistoryView({ history, recordingFor, onWatch }: {
       </div>
       <div className="mh-list">
         {visible.map((m, i) => (
-          <MatchHistoryRow key={i} match={m} recording={recordingFor?.(m.game_id)} onWatch={onWatch} />
+          <MatchHistoryRow key={i} match={m} opponent={opponents[m.game_id]} recording={recordingFor?.(m.game_id)} onWatch={onWatch} />
         ))}
         {!showAll && filtered.length > 10 && (
           <button className="btn-show-more" onClick={() => setShowAll(true)}>
@@ -4299,10 +4346,31 @@ function MatchHistoryView({ history, recordingFor, onWatch }: {
   );
 }
 
-function MatchHistoryRow({ match: m, recording, onWatch }: {
-  match: MatchHistoryEntry; recording?: Recording; onWatch?: (rec: Recording, at?: number) => void;
+/** Lane opponents of these games (game id → champion id), read from the
+ * client once per game and kept for the session. */
+const laneOpponentCache: Record<number, number> = {};
+function useLaneOpponents(gameIds: number[]): Record<number, number> {
+  const [found, setFound] = useState<Record<number, number>>(() => ({ ...laneOpponentCache }));
+  const key = gameIds.join(",");
+  useEffect(() => {
+    const missing = gameIds.filter(id => !(id in laneOpponentCache));
+    if (missing.length === 0) return;
+    let cancelled = false;
+    invoke<Record<string, number>>("get_lane_opponents", { gameIds: missing }).then(res => {
+      // Asked-for games without an opponent are remembered too (as 0).
+      for (const id of missing) laneOpponentCache[id] = res[id] ?? 0;
+      if (!cancelled) setFound({ ...laneOpponentCache });
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [key]);
+  return found;
+}
+
+function MatchHistoryRow({ match: m, opponent, recording, onWatch }: {
+  match: MatchHistoryEntry; opponent?: number; recording?: Recording; onWatch?: (rec: Recording, at?: number) => void;
 }) {
   const champInfo = useChampionName(m.champion_id);
+  const opponentInfo = useChampionName(opponent || null);
   const kda = m.deaths === 0 ? "Perfect" : ((m.kills + m.assists) / m.deaths).toFixed(1);
   const mins = Math.floor(m.duration_secs / 60);
   const ago = timeAgo(m.timestamp);
@@ -4319,6 +4387,9 @@ function MatchHistoryRow({ match: m, recording, onWatch }: {
         <span className="mh-champ">{champInfo?.name || "..."}</span>
         <span className="mh-mode">{queueLabel(m.queue_id, m.game_mode)}</span>
       </div>
+      <span className="mh-vs" title={opponentInfo ? `Lane opponent: ${opponentInfo.name}` : undefined}>
+        {opponent ? <>vs <ChampionIcon championId={opponent} size={24} /></> : null}
+      </span>
       <div className="mh-kda-col">
         <span className="mh-kda">{m.kills} / {m.deaths} / {m.assists}</span>
         <span className="mh-kda-ratio">{kda} KDA</span>
@@ -5092,6 +5163,92 @@ function playerTotalGold(p: LiveGamePlayer): number {
   return p.live.total_gold;
 }
 
+/** The champ select's lane plan and skill order, kept in game: the current
+ * level is highlighted and moves on with each level up. */
+function LiveLanePanel({ build, me, enemies }: { build: ChampionBuild | null; me: LiveGamePlayer; enemies: LiveGamePlayer[] }) {
+  const level = Math.min(18, Math.max(1, me.live?.level ?? 1));
+  const myPos = normPos(me.position || "");
+  const opponent = myPos ? enemies.find(e => e.champion_id > 0 && normPos(e.position || "") === myPos) : undefined;
+  const plan = useMemo(
+    () => opponent ? buildLevelPlan(me.champion_id, opponent.champion_id, me.position) : [],
+    [me.champion_id, opponent?.champion_id, me.position],
+  );
+  const opponentName = useChampionName(opponent?.champion_id ?? null)?.name;
+  const levels = build?.skill_levels ?? [];
+  const priority = build?.skill_order ?? [];
+  if (plan.length === 0 && levels.length === 0) return null;
+
+  const now = plan.find(p => p.level === level);
+  const next = plan.find(p => p.level === level + 1);
+  const tone = (cat: PlanCategory) => cat === "dominant" || cat === "strong" ? "pos" : cat === "even" ? "" : "neg";
+  const skillAt = (lv: number) => levels[lv - 1]?.split("-")[0];
+
+  return (
+    <section className="q-card lg-lane">
+      {plan.length > 0 && opponent && (
+        <div className="lg-lane-plan">
+          <div className="csel-lane-head">
+            <h3 className="q-label">Lane plan</h3>
+            <ChampionIcon championId={me.champion_id} size={20} />
+            <span className="csel-vs">vs</span>
+            <ChampionIcon championId={opponent.champion_id} size={20} />
+            {opponentName && <span className="csel-lane-sum">{opponentName}</span>}
+          </div>
+          <div className="csel-plan lg-lane-strip">
+            {plan.map(e => {
+              const t = tone(e.category);
+              return (
+                <div key={e.level} className={`csel-lv ${e.level === level ? "csel-lv-focus" : ""} ${e.level < level ? "lg-lv-past" : ""}`}
+                  title={`Level ${e.level}: ${e.action}. ${e.detail}`}>
+                  <span className="csel-lv-n">
+                    {e.level}
+                    {e.spikeIcon && <SpikeIcon kind={e.spikeIcon} />}
+                    {!e.spikeIcon && e.isEnemySpike && <span className="csel-lv-enemy" title="Enemy spike"><WarnIcon size={10} /></span>}
+                  </span>
+                  {t && <span className={`csel-lv-adv csel-lv-adv-${t} csel-lv-${e.category}`} />}
+                </div>
+              );
+            })}
+          </div>
+          {now && (
+            <div className="csel-detail">
+              <span className="csel-detail-lv">Level {now.level}</span>
+              <span className="csel-detail-a">{now.action}</span>
+              <span className="csel-detail-t">
+                {now.detail}
+                {now.isEnemySpike && !now.isSpike && <span className="csel-detail-warn"> Enemy spike window.</span>}
+                {next && next.action !== now.action && <span className="lg-lane-next"> Next level: {next.action}.</span>}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+      {levels.length > 0 && (
+        <div className="lg-lane-skills">
+          <div className="csel-lane-head">
+            <h3 className="q-label">Skills</h3>
+            {priority.length > 0 && <span className="csel-lane-sum">Max {priority.join(" › ")}</span>}
+            {skillAt(level) && (
+              <span className="lg-skill-tip">Level {level}: <b style={{ background: SKILL_COLORS[skillAt(level)!] || "#555" }} className="lg-skill-key">{skillAt(level)}</b></span>
+            )}
+          </div>
+          <div className="csel-levels" style={{ gridTemplateColumns: `repeat(${levels.length}, minmax(0, 1fr))` }}>
+            {levels.map((token, i) => {
+              const slot = token.split("-")[0];
+              return (
+                <div key={i} className={`csel-level ${i + 1 === level ? "lg-skill-now" : ""} ${i + 1 < level ? "lg-lv-past" : ""}`}>
+                  <small>{i + 1}</small>
+                  <span className="csel-key-sm" style={{ background: SKILL_COLORS[slot] || "#555" }}>{slot}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function normPos(pos: string): string {
   const u = pos.toUpperCase();
   if (u === "MID" || u === "MIDDLE") return "MID";
@@ -5324,6 +5481,8 @@ function LiveGameView({ game, onViewPlayer, recording, ended }: { game: LiveGame
           currentCoreIds={build?.core_items ?? []}
         />
       )}
+
+      {localPlayer && localLive && <LiveLanePanel build={build} me={localPlayer} enemies={game.enemies} />}
 
       {alerts.length > 0 && (
         <div className="lg-alerts">
@@ -5993,6 +6152,18 @@ function teamBests(players: PostGamePlayer[], metric: PgMetric) {
 }
 type TeamBests = ReturnType<typeof teamBests>;
 
+function LpChangeBadge({ change }: { change: NonNullable<PostGameStats["lp_change"]> }) {
+  const tierName = change.tier.charAt(0) + change.tier.slice(1).toLowerCase();
+  const apex = ["MASTER", "GRANDMASTER", "CHALLENGER"].includes(change.tier);
+  const rankText = `${tierName}${apex ? "" : ` ${change.rank}`} · ${change.lp} LP`;
+  return (
+    <span className={`pg-lp ${change.delta >= 0 ? "pg-lp-up" : "pg-lp-down"}`} title={rankText}>
+      <b>{change.delta >= 0 ? "+" : "−"}{Math.abs(change.delta)} LP</b>
+      {change.division_changed && <span>{change.delta >= 0 ? "Promoted to" : "Demoted to"} {tierName}{apex ? "" : ` ${change.rank}`}</span>}
+    </span>
+  );
+}
+
 function PostGameView({ stats, showBack, onViewPlayer, recording, onWatch, recordingError, goalOutcome }: {
   stats: PostGameStats; showBack?: boolean; onViewPlayer?: (puuid: string) => void;
   recording?: Recording; onWatch?: (rec: Recording, at?: number) => void;
@@ -6022,6 +6193,7 @@ function PostGameView({ stats, showBack, onViewPlayer, recording, onWatch, recor
           {[`${mins}:${secs}`, localChamp?.name, local?.position ? POSITION_LABELS[local.position.toLowerCase()] || local.position : null,
             local ? `${local.kills} / ${local.deaths} / ${local.assists}` : null].filter(Boolean).join(" · ")}
         </span>
+        {stats.lp_change && <LpChangeBadge change={stats.lp_change} />}
         {(goalOutcome || local?.is_mvp) && (
           <span className="pg-outcome-side">
             {goalOutcome && <GoalResult outcome={goalOutcome} />}
