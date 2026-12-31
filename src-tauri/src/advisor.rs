@@ -183,6 +183,18 @@ pub struct PickAdvice {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BanThreat {
+    /// The player's champion it beats.
+    pub champion_id: i64,
+    /// The player's win rate there.
+    pub win_rate: f64,
+    /// Games of that matchup behind it.
+    pub games: i64,
+    /// Enough games for the matchup's own record to count.
+    pub sure: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BanPick {
     pub champion_id: i64,
     /// How often it is played in the lane.
@@ -191,7 +203,7 @@ pub struct BanPick {
     pub win_rate: f64,
     /// The player's champion it does best against, and the player's win rate
     /// there; None when the player has no champion of their own to judge by.
-    pub beats: Option<Threat>,
+    pub beats: Option<BanThreat>,
     /// Orders the list: the win rate a ban is expected to save.
     pub score: f64,
 }
@@ -360,47 +372,47 @@ pub fn advise(d: &Draft) -> PickAdvice {
     }
 }
 
-/// Champions worth a look for a ban: the most played in the lane.
-pub const BAN_CANDIDATES: usize = 8;
+/// Below this share of the lane's games a champion is not worth a ban.
+const BAN_MIN_PICK_RATE: f64 = 0.01;
 const BANS_SHOWN: usize = 3;
 /// The player's own champions a ban is judged for.
 const BAN_POOL: usize = 3;
+/// A matchup needs this many games before its own record is shown.
+const BAN_MIN_GAMES: i64 = 100;
 
-/// The lane champions to fetch matchups for when weighing bans.
-pub fn ban_candidates(lane: &[LaneChampion], taken: &HashSet<i64>) -> Vec<i64> {
-    let mut all: Vec<_> = lane.iter().filter(|c| !taken.contains(&c.id) && c.pick_rate >= 0.02).collect();
-    all.sort_by(|a, b| b.pick_rate.total_cmp(&a.pick_rate));
-    all.into_iter().take(BAN_CANDIDATES).map(|c| c.id).collect()
-}
-
-/// Who to ban: a champion is worth banning by how often it would show up
-/// in the lane times how much it would cost the player there. That cost is
-/// judged against the champion the player is hovering, else the ones they
-/// play most in this lane; with none of those, against the lane in general.
-pub fn advise_bans(d: &Draft) -> Vec<BanPick> {
+/// The champions a ban is judged for: the one the player intends to play
+/// (declared or hovered), else the ones they play most in this lane.
+pub fn ban_pool(d: &Draft, intent: Option<i64>) -> Vec<i64> {
+    if let Some(id) = intent.or(d.hovered).filter(|id| *id > 0) { return vec![id]; }
     let known = |id: &i64| d.mastery.get(id).is_some_and(|m| m.points >= KNOWN_POINTS)
         || d.recent.get(id).is_some_and(|&n| n >= KNOWN_RECENT);
-    let mut pool: Vec<&LaneChampion> = match d.hovered.and_then(|id| d.lane.iter().find(|c| c.id == id)) {
-        Some(c) => vec![c],
-        None => d.lane.iter().filter(|c| known(&c.id)).collect(),
-    };
-    pool.sort_by_key(|c| std::cmp::Reverse((d.mastery.get(&c.id).map_or(0, |m| m.points), d.recent.get(&c.id).copied().unwrap_or(0))));
+    let mut pool: Vec<i64> = d.lane.iter().map(|c| c.id).filter(known).collect();
+    pool.sort_by_key(|id| std::cmp::Reverse((d.mastery.get(id).map_or(0, |m| m.points), d.recent.get(id).copied().unwrap_or(0))));
     pool.truncate(BAN_POOL);
+    pool
+}
 
-    let mut bans: Vec<BanPick> = ban_candidates(d.lane, d.taken).into_iter()
-        .filter(|id| !pool.iter().any(|c| c.id == *id))
-        .filter_map(|id| d.lane.iter().find(|c| c.id == id))
+/// Who to ban: every champion played in the lane is weighed by how often it
+/// shows up there times the win rate it costs the player's champions
+/// (`ban_pool`), read from those champions' own matchup records (`own`,
+/// keyed by the player's champion). With no champion to judge by, the
+/// strongest common champions of the lane.
+pub fn advise_bans(d: &Draft, pool: &[i64], own: &HashMap<i64, std::sync::Arc<Matchups>>) -> Vec<BanPick> {
+    let lane_wr = |id: i64| d.lane.iter().find(|c| c.id == id).map_or(0.5, |c| c.win_rate);
+    let mut bans: Vec<BanPick> = d.lane.iter()
+        .filter(|o| o.pick_rate >= BAN_MIN_PICK_RATE && !d.taken.contains(&o.id) && !pool.contains(&o.id))
         .filter_map(|o| {
-            let them = Opponent { champion_id: o.id, pick_rate: o.pick_rate, win_rate: o.win_rate };
-            let data = d.matchups.get(&o.id).map(|m| &**m);
             let (cost, beats) = if pool.is_empty() {
                 (o.win_rate - 0.5, None)
             } else {
-                let rates: Vec<(i64, f64)> = pool.iter().map(|c| (c.id, matchup(c, &them, data).0)).collect();
-                let mine = rates.iter().map(|(_, wr)| wr).sum::<f64>() / rates.len() as f64;
-                let worst = rates.iter().copied().min_by(|a, b| a.1.total_cmp(&b.1))
-                    .map(|(id, wr)| Threat { champion_id: id, win_rate: wr });
-                (0.5 - mine, worst)
+                // My win rate against `o`, from my own record against it.
+                let rates: Vec<(i64, f64, i64)> = pool.iter().map(|&me| {
+                    let r = own.get(&me).and_then(|m| m.get(&o.id)).copied().unwrap_or_default();
+                    (me, expected(lane_wr(me), o.win_rate, r.wins, r.weight), r.games)
+                }).collect();
+                let mine = rates.iter().map(|(_, wr, _)| wr).sum::<f64>() / rates.len() as f64;
+                let worst = rates.iter().copied().min_by(|a, b| a.1.total_cmp(&b.1));
+                (0.5 - mine, worst.map(|(id, wr, games)| BanThreat { champion_id: id, win_rate: wr, games, sure: games >= BAN_MIN_GAMES }))
             };
             (cost > 0.0).then(|| BanPick { champion_id: o.id, pick_rate: o.pick_rate, win_rate: o.win_rate, beats, score: o.pick_rate * cost })
         })
@@ -462,26 +474,43 @@ mod tests {
         }
     }
 
+    /// The player's own records: Garen loses to Darius, Malphite to Fiora.
+    fn own() -> HashMap<i64, Arc<Matchups>> {
+        [(GAREN, Arc::new([(DARIUS, record(880, 2000)), (TEEMO, record(1000, 2000))].into())),
+         (MALPHITE, Arc::new([(FIORA, record(900, 2000)), (DARIUS, record(1060, 2000))].into()))].into()
+    }
+
     #[test]
-    fn bans_the_champion_that_beats_your_main() {
-        // Garen is the main (200k), Malphite second; Darius beats Garen.
+    fn bans_what_beats_the_intended_champion() {
         let c = Case { taken: HashSet::new(), opponent: None, ..Case::new() };
-        let bans = advise_bans(&draft(&c));
-        assert_eq!(bans.first().map(|b| b.champion_id), Some(DARIUS));
-        assert!(bans.iter().all(|b| b.champion_id != GAREN && b.champion_id != MALPHITE));
-        assert!(bans[0].beats.is_some());
+        let d = draft(&c);
+        let garen = advise_bans(&d, &ban_pool(&d, Some(GAREN)), &own());
+        assert_eq!(garen.first().map(|b| b.champion_id), Some(DARIUS));
+        let malphite = advise_bans(&d, &ban_pool(&d, Some(MALPHITE)), &own());
+        assert_eq!(malphite.first().map(|b| b.champion_id), Some(FIORA));
+        assert!(malphite.iter().all(|b| b.champion_id != MALPHITE));
+        assert!(malphite[0].beats.as_ref().is_some_and(|t| t.sure && t.champion_id == MALPHITE));
+    }
+
+    #[test]
+    fn without_intent_judges_for_the_main_champions() {
+        let c = Case { taken: HashSet::new(), opponent: None, ..Case::new() };
+        let d = draft(&c);
+        assert_eq!(ban_pool(&d, None), [GAREN, MALPHITE]);
     }
 
     #[test]
     fn no_ban_for_what_is_already_banned() {
         let c = Case { opponent: None, ..Case::new() }; // Darius is taken
-        assert!(advise_bans(&draft(&c)).iter().all(|b| b.champion_id != DARIUS));
+        let d = draft(&c);
+        assert!(advise_bans(&d, &ban_pool(&d, Some(GAREN)), &own()).iter().all(|b| b.champion_id != DARIUS));
     }
 
     #[test]
     fn without_own_champions_bans_the_strongest_common_ones() {
         let c = Case { taken: HashSet::new(), opponent: None, mastery: HashMap::new(), ..Case::new() };
-        let bans = advise_bans(&draft(&c));
+        let d = draft(&c);
+        let bans = advise_bans(&d, &ban_pool(&d, None), &HashMap::new());
         // Only champions above 50% in the lane, weighed by how often they
         // show up: Garen (+1 point, 8%) 0.08%, Teemo (+2, 3%) 0.06%,
         // Malphite (+1, 5%) 0.05%; Darius and Fiora (50%) cost nothing.

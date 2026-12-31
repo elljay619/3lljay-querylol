@@ -338,6 +338,10 @@ pub struct ChampSelectPlayer {
     #[allow(dead_code)]
     pub spell2_id: i64,
     pub assigned_position: Option<String>,
+    /// The champion declared or hovered before the player's pick turn
+    /// (during bans the pick action carries none).
+    #[serde(default)]
+    pub champion_pick_intent: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]

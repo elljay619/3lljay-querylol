@@ -22,7 +22,7 @@ export interface BanPick {
   champion_id: number;
   pick_rate: number;
   win_rate: number;
-  beats: { champion_id: number; win_rate: number } | null;
+  beats: { champion_id: number; win_rate: number; games: number; sure: boolean } | null;
   score: number;
 }
 
@@ -208,19 +208,25 @@ export function BanAdvisor({ bans, lane, champions, iconUrl, onBan }: {
   iconUrl: (key: string) => string; onBan: (championId: number) => void;
 }) {
   const { name, icon } = useIcons(champions, iconUrl);
+  const judged = [...new Set(bans.map(b => b.beats?.champion_id).filter((id): id is number => !!id))];
+  const forWhom = judged.length === 1 ? `Against your ${name(judged[0])}`
+    : judged.length > 1 ? `Against your ${judged.map(name).join(", ")}`
+    : "Strongest in the lane (no champion of yours to judge by)";
   return (
     <div className="pa-bans">
       <h4 className="cs-team-label cs-team-enemy">Suggested bans</h4>
-      <p className="pa-hint">For your {LANE[lane] ?? lane} lane, from your champions</p>
+      <p className="pa-hint">{forWhom} · {LANE[lane] ?? lane} lane. Hover your pick to tune it.</p>
       {bans.map(b => (
         <button type="button" key={b.champion_id} className="pa-row" onClick={() => onBan(b.champion_id)}
-          title={`${pct(b.pick_rate)} of games in this lane · ${pct(b.win_rate)} win rate there`}>
+          title={`Shows up in ${pct(b.pick_rate)} of games in this lane · ${pct(b.win_rate)} win rate there${b.beats && !b.beats.sure ? " · few games of this matchup: an estimate" : ""}`}>
           {icon(b.champion_id, 34)}
           <span className="pa-row-text">
             <span className="pa-row-name">{name(b.champion_id)}</span>
             <span className="pa-row-sub">
               {b.beats
-                ? <>Your {name(b.beats.champion_id)}: <span className={tone(b.beats.win_rate)}>{pct(b.beats.win_rate, 0)}</span></>
+                ? <>{judged.length > 1 ? `Your ${name(b.beats.champion_id)}: ` : "You win "}
+                    <span className={tone(b.beats.win_rate)}>{b.beats.sure ? "" : "≈"}{pct(b.beats.win_rate, 1)}</span>
+                    {` · ${b.beats.games.toLocaleString()} games · ${pct(b.pick_rate, 0)} of games`}</>
                 : `${pct(b.win_rate, 1)} WR · ${pct(b.pick_rate, 0)} picked`}
             </span>
           </span>

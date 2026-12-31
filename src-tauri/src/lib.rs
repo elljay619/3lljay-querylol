@@ -569,6 +569,7 @@ async fn pick_advice(
     mastery: &std::collections::HashMap<i64, advisor::Mastery>,
     pickable: &std::collections::HashSet<i64>,
     ban_phase: bool,
+    intent: Option<i64>,
 ) -> advisor::PickAdvice {
     let picked = |p: &&models::DraftPlayer| p.champion_id > 0;
     let me = draft.allies.iter().find(|a| a.is_local);
@@ -580,15 +581,10 @@ async fn pick_advice(
     let opponent = draft.enemies.iter().filter(picked)
         .find(|e| !e.position.is_empty() && map_position(&e.position) == position);
 
-    let mut facing: Vec<i64> = match opponent {
+    let facing: Vec<i64> = match opponent {
         Some(e) => vec![e.champion_id],
         None => advisor::likely_opponents(lane, &taken).iter().map(|o| o.champion_id).collect(),
     };
-    if ban_phase {
-        for id in advisor::ban_candidates(lane, &taken) {
-            if !facing.contains(&id) { facing.push(id); }
-        }
-    }
     let requests: Vec<_> = facing.into_iter().map(|id| {
         let (rank, position) = (rank.to_string(), position.to_string());
         (id, tokio::spawn(async move { opgg::fetch_matchups(&rank, id, &position).await }))
@@ -620,7 +616,19 @@ async fn pick_advice(
         recent: &recent,
     };
     let mut advice = advisor::advise(&d);
-    if ban_phase { advice.bans = advisor::advise_bans(&d); }
+    if ban_phase {
+        // The player's own champions' records against the whole lane: one
+        // page each, cached.
+        let pool = advisor::ban_pool(&d, intent);
+        let mut own = std::collections::HashMap::new();
+        for &id in &pool {
+            match opgg::fetch_matchups(rank, id, position).await {
+                Ok(m) => { own.insert(id, m); }
+                Err(e) => log::warn!("No matchups for {} (bans): {}", id, e),
+            }
+        }
+        advice.bans = advisor::advise_bans(&d, &pool, &own);
+    }
     advice
 }
 
@@ -786,7 +794,18 @@ async fn poll_loop(
             let lanes = if is_aram { None } else {
                 opgg::fetch_lanes(rank, my_lane).await.map_err(|e| log::warn!("No lane data: {}", e)).ok()
             };
+            let pick_intent = session.my_team.iter()
+                .find(|p| p.cell_id == session.local_player_cell_id)
+                .map(|p| p.champion_pick_intent)
+                .filter(|id| *id > 0);
             let mut advice_draft = draft.clone();
+            // Teammates' declared champions count as theirs: never suggested
+            // as a ban, and part of the team the picks are fitted to.
+            for (ally, p) in advice_draft.allies.iter_mut().zip(&session.my_team) {
+                if ally.champion_id == 0 && !ally.is_local && p.champion_pick_intent > 0 {
+                    ally.champion_id = p.champion_pick_intent;
+                }
+            }
             if let Some((_, rates)) = &lanes { advisor::estimate_lanes(&mut advice_draft.enemies, rates); }
 
             // If our hovered/intended champion got banned, drop the pick so the
@@ -823,6 +842,7 @@ async fn poll_loop(
                 for b in &draft.ally_bans { b.hash(&mut hasher); }
                 for b in &draft.enemy_bans { b.hash(&mut hasher); }
                 champion_id.hash(&mut hasher);
+                pick_intent.hash(&mut hasher);
                 ban_active.hash(&mut hasher);
                 my_lane.hash(&mut hasher);
                 // Turns true once, when the lane data finally loads.
@@ -1019,7 +1039,7 @@ async fn poll_loop(
                             Err(e) => log::warn!("No list of pickable champions: {}", e),
                         }
                     }
-                    let advice = pick_advice(&state, &advice_draft, rank, my_lane, lane, &mastery, &pickable, ban_active).await;
+                    let advice = pick_advice(&state, &advice_draft, rank, my_lane, lane, &mastery, &pickable, ban_active, pick_intent).await;
                     let mut s = state.lock().await;
                     s.advice = Some(advice);
                     let _ = app_handle.emit("app-state-changed", s.clone());
@@ -1902,3 +1922,4 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
+
