@@ -1,3 +1,4 @@
+import gameData from "./game-data.json";
 import { Fragment, useEffect, useLayoutEffect, useState, useRef, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { parseItemStats, emptyItemStats, type ItemStats } from "./itemStats";
@@ -189,6 +190,17 @@ interface LivePlayerStats {
   spell1_id: number;
   spell2_id: number;
   ward_score: number;
+  /** Cooldown of each summoner spell if used now (boots, level, Unleashed
+   * Teleport); null for the ones not timed. */
+  spell_cooldowns?: [SpellCooldown | null, SpellCooldown | null];
+}
+
+interface SpellCooldown {
+  /** From what the game shows: the spell, the boots and the level. */
+  full: number;
+  /** With the Cosmic Insight rune and the top lane quest if they may have them. */
+  earliest: number;
+  with_rune: number | null;
 }
 
 interface LiveGameData {
@@ -443,10 +455,7 @@ const SPELL_KEYS: Record<number, string> = {
   32: "SummonerSnowball",
 };
 
-const SPELL_COOLDOWNS: Record<number, number> = {
-  1: 210, 3: 210, 4: 300, 6: 210, 7: 240,
-  12: 360, 13: 240, 14: 180, 21: 180, 32: 80,
-};
+const SPELL_COOLDOWNS: Record<number, number> = gameData.spellCooldowns;
 
 const POSITION_LABELS: Record<string, string> = {
   top: "TOP", jungle: "JNG", middle: "MID", mid: "MID",
@@ -4923,15 +4932,21 @@ function getPlayerLabels(p: LiveGamePlayer): { text: string; cls: string }[] {
 
 interface SpellCdProps {
   gameTime: number;
-  spellTimers: Map<string, number>; // key: "name_spellId" -> game_time when used
-  onSpellClick?: (playerName: string, spellId: number) => void;
+  // key: "name_spellId" -> when it was used and the cooldown it had then
+  spellTimers: Map<string, SpellTimer>;
+  onSpellClick?: (playerName: string, spellId: number, cooldown: SpellCooldown | null) => void;
 }
 
-function SpellCdIcon({ spellId, playerName, gameTime, spellTimers, onSpellClick }: { spellId: number; playerName: string } & SpellCdProps) {
+interface SpellTimer { at: number; full: number; earliest: number }
+
+function SpellCdIcon({ spellId, cooldown, playerName, gameTime, spellTimers, onSpellClick }: { spellId: number; cooldown: SpellCooldown | null; playerName: string } & SpellCdProps) {
   const key = `${playerName}_${spellId}`;
-  const usedAt = spellTimers.get(key);
-  const cd = SPELL_COOLDOWNS[spellId] || 300;
-  const remaining = usedAt != null ? Math.max(0, cd - (gameTime - usedAt)) : 0;
+  const timer = spellTimers.get(key);
+  const cd = timer?.full ?? cooldown?.full ?? (SPELL_COOLDOWNS[spellId] || 300);
+  const remaining = timer ? Math.max(0, cd - (gameTime - timer.at)) : 0;
+  // Cosmic Insight and the top lane quest are not reported: they may have it
+  // back this early.
+  const earliestLeft = timer && timer.earliest < timer.full - 1 ? Math.max(0, timer.earliest - (gameTime - timer.at)) : null;
   const onCd = remaining > 0;
   const pct = onCd ? remaining / cd : 0;
   const spellKey = SPELL_KEYS[spellId];
@@ -4943,12 +4958,14 @@ function SpellCdIcon({ spellId, playerName, gameTime, spellTimers, onSpellClick 
       // Click again to cancel timer
       spellTimers.delete(key);
     } else {
-      onSpellClick?.(playerName, spellId);
+      onSpellClick?.(playerName, spellId, cooldown);
     }
   }
 
   return (
-    <div className={`spell-cd-wrap ${onCd ? "spell-on-cd" : ""}`} onClick={handleClick} title={onCd ? `${spellName}: ${Math.ceil(remaining)}s` : `Click when ${spellName} is used`}>
+    <div className={`spell-cd-wrap ${onCd ? "spell-on-cd" : ""}`} onClick={handleClick} title={onCd
+      ? `${spellName}: ${Math.ceil(remaining)}s${earliestLeft != null ? ` (maybe ${Math.ceil(earliestLeft)}s: Cosmic Insight or top quest)` : ""}`
+      : `Click when ${spellName} is used${cooldown ? ` (${Math.round(cooldown.full)}s cooldown now)` : ""}`}>
       {spellKey && <img src={spellIconUrl(spellId)} alt={spellName} className="spell-cd-img" />}
       {onCd && (
         <>
@@ -5019,8 +5036,8 @@ function LiveGamePlayerCard({ p, onViewPlayer, isEnemy, spellCd }: { p: LiveGame
         <div className="lg-spells">
           {isEnemy && spellCd ? (
             <>
-              <SpellCdIcon spellId={live.spell1_id} playerName={p.summoner_name} {...spellCd} />
-              <SpellCdIcon spellId={live.spell2_id} playerName={p.summoner_name} {...spellCd} />
+              <SpellCdIcon spellId={live.spell1_id} cooldown={live.spell_cooldowns?.[0] ?? null} playerName={p.summoner_name} {...spellCd} />
+              <SpellCdIcon spellId={live.spell2_id} cooldown={live.spell_cooldowns?.[1] ?? null} playerName={p.summoner_name} {...spellCd} />
             </>
           ) : (
             <>
@@ -5158,11 +5175,12 @@ function LiveGameView({ game, onViewPlayer, recording, ended }: { game: LiveGame
   const recentEvents = ld?.events.slice(-5).reverse() ?? [];
 
   // Spell cooldown tracking (persists across re-renders)
-  const spellTimers = useRef<Map<string, number>>(new Map()).current;
+  const spellTimers = useRef<Map<string, SpellTimer>>(new Map()).current;
   const gameTime = ld?.game_time ?? 0;
 
-  function handleSpellClick(playerName: string, spellId: number) {
-    spellTimers.set(`${playerName}_${spellId}`, gameTime);
+  function handleSpellClick(playerName: string, spellId: number, cooldown: SpellCooldown | null) {
+    const full = cooldown?.full ?? (SPELL_COOLDOWNS[spellId] || 300);
+    spellTimers.set(`${playerName}_${spellId}`, { at: gameTime, full, earliest: cooldown?.earliest ?? full });
   }
 
   const spellCd: SpellCdProps = { gameTime, spellTimers, onSpellClick: handleSpellClick };

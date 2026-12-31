@@ -2059,15 +2059,23 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
                     .filter_map(|item| item.get("itemID").and_then(|v| v.as_i64()))
                     .collect())
                 .unwrap_or_default();
-            // Sum item prices directly from API (more reliable than Data Dragon lookup)
+            // What the held items are worth in full; the API's `price` is only
+            // the last combine (see `gamecalc::item_value`).
             let items_gold: f64 = items_arr
                 .map(|arr| arr.iter()
-                    .filter_map(|item| item.get("price").and_then(|v| v.as_f64()))
+                    .map(|item| {
+                        let number = |key| item.get(key).and_then(|v| v.as_f64());
+                        crate::gamecalc::item_value(
+                            item.get("itemID").and_then(|v| v.as_i64()).unwrap_or(0),
+                            number("price").unwrap_or(0.0),
+                        ) * number("count").unwrap_or(1.0)
+                    })
                     .sum())
                 .unwrap_or(0.0);
             // Item value only: gold in hand is known for the local player alone,
             // so adding it would inflate every gold comparison in our favour.
-            let total_gold = items_gold;
+            // The sum of no items is -0.0, which would show as "-0".
+            let total_gold = items_gold + 0.0;
 
             let spell1 = p.get("summonerSpells")
                 .and_then(|s| s.get("summonerSpellOne"))
@@ -2092,7 +2100,17 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
                 String::new()
             };
 
+            // Only the rune trees are reported for other players, not the runes.
+            let inspiration = ["primaryRuneTree", "secondaryRuneTree"].iter()
+                .any(|tree| p["runes"][*tree]["id"].as_i64() == Some(8300));
+            let quest = if position == "TOP" {
+                let (turrets, epics) = objective_takedowns(&raw, &name);
+                crate::gamecalc::top_quest(game_time, level, cs, kills + assists, turrets, epics)
+            } else { crate::gamecalc::Quest::No };
+            let spell_cooldowns = [s1, s2].map(|spell| crate::gamecalc::spell_cooldown(spell, level, &items, inspiration, quest, game_time));
+
             player_stats.insert(name.clone(), LivePlayerStats {
+                spell_cooldowns,
                 kills, deaths, assists, cs, level, current_gold, total_gold, items,
                 spell1_id: s1,
                 spell2_id: s2,
@@ -2293,6 +2311,21 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
 
 /// Normalises a player name from the Live Client API for lookups: events
 /// may carry "Name#TAG" where `allPlayers` has the bare game name.
+/// Turrets and epic monsters a player took part in, from the event feed.
+fn objective_takedowns(raw: &serde_json::Value, name: &str) -> (i64, i64) {
+    let is_them = |v: &serde_json::Value| v.as_str().is_some_and(|n| name_key(n) == name_key(name));
+    let (mut turrets, mut epics) = (0, 0);
+    for ev in raw["events"]["Events"].as_array().into_iter().flatten() {
+        if !is_them(&ev["KillerName"]) && !ev["Assisters"].as_array().is_some_and(|a| a.iter().any(is_them)) { continue; }
+        match ev["EventName"].as_str().unwrap_or("") {
+            "TurretKilled" => turrets += 1,
+            "DragonKill" | "BaronKill" | "HeraldKill" | "RiftHeraldKill" | "HordeKill" | "AtakhanKill" => epics += 1,
+            _ => {}
+        }
+    }
+    (turrets, epics)
+}
+
 fn name_key(name: &str) -> String {
     name.split('#').next().unwrap_or(name).trim().to_lowercase()
 }

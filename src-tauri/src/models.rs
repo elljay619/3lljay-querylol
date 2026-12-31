@@ -804,6 +804,22 @@ pub struct LivePlayerStats {
     pub spell2_id: i64,
     #[serde(default)]
     pub ward_score: f64,
+    /// Cooldown of each summoner spell if used now; None for the ones not
+    /// timed (Smite, unknown).
+    #[serde(default)]
+    pub spell_cooldowns: [Option<Cooldown>; 2],
+}
+
+/// Seconds a summoner spell takes to come back.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Cooldown {
+    /// From what the game shows: the spell, the boots and the level.
+    pub full: f64,
+    /// With what the game does not show: the Cosmic Insight rune and the top
+    /// lane quest. The same as `full` when the player cannot have them.
+    pub earliest: f64,
+    /// With the rune for sure; None for players without its tree.
+    pub with_rune: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

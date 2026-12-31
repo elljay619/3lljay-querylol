@@ -1,5 +1,6 @@
 mod clip;
 mod config;
+mod gamecalc;
 mod lcu;
 mod matchups;
 mod mistakes;
@@ -1708,6 +1709,9 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 watcher_loop(state_clone, app_handle).await;
             });
+
+            // Full item prices for the gold comparisons.
+            tauri::async_runtime::spawn(gamecalc::load_catalog());
 
             // Spawn overlay keyboard listener (TAB hold-to-show)
             let overlay_state = Arc::clone(&*app.state::<SharedState>());
