@@ -629,6 +629,30 @@ async fn pick_advice(
         }
         advice.bans = advisor::advise_bans(&d, &pool, &own);
     }
+    // A support player with the ADC known (picked or declared): which
+    // support goes best with them.
+    let adc = draft.allies.iter()
+        .find(|a| !a.is_local && a.champion_id > 0 && !a.position.is_empty() && map_position(&a.position) == "adc");
+    if let (true, Some(adc)) = (position == "support", adc) {
+        let adc = adc.champion_id;
+        let (adc_lane, with_adc) = tokio::join!(opgg::fetch_lanes(rank, "adc"), opgg::fetch_synergies(rank, adc, "adc", "support"));
+        let adc_win_rate = adc_lane.ok().and_then(|(l, _)| l.iter().find(|c| c.id == adc).map(|c| c.win_rate)).unwrap_or(0.5);
+        match with_adc {
+            Ok(with_adc) => {
+                // The player's own supports the ADC's top ten leaves out.
+                let mut with_support = std::collections::HashMap::new();
+                for id in advisor::known_champions(&d).into_iter().chain(d.hovered).take(4) {
+                    if with_adc.contains_key(&id) || with_support.contains_key(&id) { continue; }
+                    match opgg::fetch_synergies(rank, id, "support", "adc").await {
+                        Ok(m) => { with_support.insert(id, m); }
+                        Err(e) => log::warn!("No synergies for {}: {}", id, e),
+                    }
+                }
+                advice.duo = Some(advisor::advise_duo(&d, adc, adc_win_rate, &with_adc, &with_support));
+            }
+            Err(e) => log::warn!("No synergies for ADC {}: {}", adc, e),
+        }
+    }
     advice
 }
 

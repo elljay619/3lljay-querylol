@@ -40,7 +40,19 @@ export interface PickAdvice {
   swap: { from: Pick; to: Pick } | null;
   mastery_loaded: boolean;
   bans?: BanPick[];
+  duo?: DuoAdvice | null;
 }
+
+export interface DuoPick {
+  champion_id: number;
+  win_rate: number;
+  games: number;
+  together: number;
+  yours: boolean;
+  mastery_points: number;
+}
+
+export interface DuoAdvice { adc: number; picks: DuoPick[] }
 
 const LANE: Record<string, string> = { top: "top", jungle: "jungle", mid: "mid", adc: "bot", support: "support" };
 const FILLS: Record<string, string> = {
@@ -134,6 +146,32 @@ export function PickAdvisor({ advice, champions, iconUrl, splashUrl, onPick }: {
   };
   const overall = (p: Pick) => <span className={`pa-wr ${tone(p.overall)}`} title="Win rate in this lane, against everyone">{pct(p.overall)}</span>;
 
+  // With the team's ADC known, a support player sees who pairs best with them.
+  const duo = advice.duo && advice.duo.picks.length > 0 ? (() => {
+    const adc = name(advice.duo!.adc);
+    const picks = current ? advice.duo!.picks.filter(p => p.champion_id !== current.champion_id).slice(0, 4) : advice.duo!.picks;
+    const mine = current && advice.duo!.picks.find(p => p.champion_id === current.champion_id);
+    const together = (v: number) => Math.abs(v) >= 0.005
+      ? <span className={`pa-duo-syn ${v > 0 ? "pa-good" : "pa-bad"}`}>{v > 0 ? "+" : "−"}{(Math.abs(v) * 100).toFixed(1)}</span> : null;
+    return (
+      <div className="pa-duo">
+        <h4 className="q-label">With your {icon(advice.duo!.adc, 18)} {adc}</h4>
+        <p className="pa-hint">
+          {mine ? <>{name(mine.champion_id)} + {adc}: <span className={tone(mine.win_rate)}>{pct(mine.win_rate)}</span> together{mine.together >= 0.005 ? ", they work well together" : mine.together <= -0.005 ? ", below what each does alone" : ""}. </> : null}
+          Win rate of the pair · <span className="pa-good">+</span> / <span className="pa-bad">−</span> points the pair wins beyond each champion alone
+        </p>
+        <div className="pa-chips">
+          {picks.map(p => (
+            <button type="button" key={p.champion_id} className={`pa-chip ${p.yours ? "pa-chip-yours" : ""}`} onClick={() => onPick(p.champion_id)}
+              title={`${p.games.toLocaleString()} games together${p.yours ? " · one of yours" : ""}`}>
+              {icon(p.champion_id, 24)} {name(p.champion_id)} <span className={`pa-wr ${tone(p.win_rate)}`}>{pct(p.win_rate)}</span>{together(p.together)}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  })() : null;
+
   // Something is hovered: its build is on screen, so only say if it is a good
   // idea and offer the way out.
   if (current) {
@@ -150,6 +188,7 @@ export function PickAdvisor({ advice, champions, iconUrl, splashUrl, onPick }: {
             </button>
           ))}
         </div>
+        {duo}
       </section>
     );
   }
@@ -198,6 +237,7 @@ export function PickAdvisor({ advice, champions, iconUrl, splashUrl, onPick }: {
         {group(known ? `Beat ${rival}` : "Beat the most common", "Even if you do not play them", advice.counters, "No other with a clear edge.")}
         {group("Strongest this patch", "Win rate in the lane against everyone", advice.strongest, "No data right now.", overall)}
       </div>
+      {duo}
     </section>
   );
 }

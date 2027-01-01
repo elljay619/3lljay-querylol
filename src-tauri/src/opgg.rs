@@ -637,6 +637,43 @@ pub async fn fetch_matchups(rank: &str, champion_id: i64, position: &str) -> Res
     Ok(matchups)
 }
 
+#[derive(serde::Deserialize)]
+struct Synergy { synergy_champion_id: i64, synergy_position: String, play: i64, win: i64 }
+
+#[derive(serde::Deserialize)]
+struct SynergyPage { data: Vec<Synergy>, meta: OpggMeta }
+
+/// A champion's record with each teammate it shares games with in
+/// `partner` (OP.GG position name: "adc", "support"...): games won together.
+/// OP.GG lists only the ten most played partners per lane. Pooled like
+/// `fetch_matchups`.
+pub async fn fetch_synergies(rank: &str, champion_id: i64, position: &str, partner: &str) -> Result<Arc<Matchups>, String> {
+    static CACHE: Cache<Matchups> = LazyLock::new(Default::default);
+    let page = format!("{}/global/champions/ranked/{}/{}/synergies", OPGG_API_BASE, champion_id, position);
+    let key = format!("{page}?tier={rank}#{partner}");
+    if let Some(hit) = cached(&CACHE, &key) { return Ok(hit); }
+    let (own_url, all_url) = (format!("{page}?tier={rank}"), format!("{page}?tier=all"));
+    let (own, all) = tokio::join!(fetch_json_with_retry::<SynergyPage>(&own_url), fetch_json_with_retry::<SynergyPage>(&all_url));
+    let complete = own.is_ok() && all.is_ok();
+    let version = match (&own, &all) {
+        (Ok(p), _) | (_, Ok(p)) => p.meta.version.clone(),
+        (Err(e), _) => return Err(e.clone()),
+    };
+    let last_patch = match previous_patch(&version) {
+        Some(v) => fetch_json_with_retry::<SynergyPage>(&format!("{all_url}&version={v}")).await
+            .map_err(|e| log::warn!("No synergies of patch {}: {}", v, e)).ok(),
+        None => None,
+    };
+    let partner = partner.to_ascii_uppercase();
+    let with = |p: Option<SynergyPage>| p.map_or(vec![], |p| p.data.into_iter()
+        .filter(|s| s.synergy_position == partner)
+        .map(|s| OpggCounter { champion_id: s.synergy_champion_id, play: s.play, win: s.win })
+        .collect::<Vec<_>>());
+    let synergies = Arc::new(pool(&with(own.ok()), &with(all.ok()), &with(last_patch)));
+    if complete { CACHE.lock().unwrap().insert(key, (Instant::now(), synergies.clone())); }
+    Ok(synergies)
+}
+
 /// Every champion played in a lane, and how each champion splits its games
 /// between lanes, worldwide at one rank.
 pub async fn fetch_lanes(rank: &str, position: &str) -> Result<(Vec<LaneChampion>, HashMap<i64, [f64; 5]>), String> {

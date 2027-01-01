@@ -180,6 +180,30 @@ pub struct PickAdvice {
     /// Who to ban, while the ban phase is on.
     #[serde(default)]
     pub bans: Vec<BanPick>,
+    /// Supports that do well with the team's ADC, for a support player.
+    #[serde(default)]
+    pub duo: Option<DuoAdvice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DuoAdvice {
+    /// The team's ADC.
+    pub adc: i64,
+    pub picks: Vec<DuoPick>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DuoPick {
+    pub champion_id: i64,
+    /// Expected win rate of the pair.
+    pub win_rate: f64,
+    /// Games the pair played together.
+    pub games: i64,
+    /// What the pair wins beyond both champions' own win rates: the synergy.
+    pub together: f64,
+    /// One of the player's own champions.
+    pub yours: bool,
+    pub mastery_points: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -368,7 +392,7 @@ pub fn advise(d: &Draft) -> PickAdvice {
         rank: d.rank.to_string(),
         position: d.position.to_string(), opponent: d.opponent, opponent_estimated: d.opponent_estimated,
         likely, best, yours, counters, strongest, current, swap, mastery_loaded,
-        bans: vec![],
+        bans: vec![], duo: None,
     }
 }
 
@@ -384,10 +408,7 @@ const BAN_MIN_GAMES: i64 = 100;
 /// (declared or hovered), else the ones they play most in this lane.
 pub fn ban_pool(d: &Draft, intent: Option<i64>) -> Vec<i64> {
     if let Some(id) = intent.or(d.hovered).filter(|id| *id > 0) { return vec![id]; }
-    let known = |id: &i64| d.mastery.get(id).is_some_and(|m| m.points >= KNOWN_POINTS)
-        || d.recent.get(id).is_some_and(|&n| n >= KNOWN_RECENT);
-    let mut pool: Vec<i64> = d.lane.iter().map(|c| c.id).filter(known).collect();
-    pool.sort_by_key(|id| std::cmp::Reverse((d.mastery.get(id).map_or(0, |m| m.points), d.recent.get(id).copied().unwrap_or(0))));
+    let mut pool = known_champions(d);
     pool.truncate(BAN_POOL);
     pool
 }
@@ -420,6 +441,54 @@ pub fn advise_bans(d: &Draft, pool: &[i64], own: &HashMap<i64, std::sync::Arc<Ma
     bans.sort_by(|a, b| b.score.total_cmp(&a.score));
     bans.truncate(BANS_SHOWN);
     bans
+}
+
+/// Pairs shown besides the player's own champions.
+const DUO_SHOWN: usize = 5;
+
+/// The player's own champions in the lane (mastery or recent games), most
+/// played first.
+pub fn known_champions(d: &Draft) -> Vec<i64> {
+    let known = |id: &i64| d.mastery.get(id).is_some_and(|m| m.points >= KNOWN_POINTS)
+        || d.recent.get(id).is_some_and(|&n| n >= KNOWN_RECENT);
+    let mut pool: Vec<i64> = d.lane.iter().map(|c| c.id).filter(known).collect();
+    pool.sort_by_key(|id| std::cmp::Reverse((d.mastery.get(id).map_or(0, |m| m.points), d.recent.get(id).copied().unwrap_or(0))));
+    pool
+}
+
+/// Which support to play with the team's ADC. `with_adc` is the ADC's record
+/// with each support (from the ADC's page); `with_support` each support's
+/// record with the ADC (from the support's own page, for supports the ADC's
+/// top ten leaves out). The same games seen from either side: the larger
+/// sample is kept, never both. Shown: the best pairs, and the player's own
+/// champions wherever they rank.
+pub fn advise_duo(d: &Draft, adc: i64, adc_win_rate: f64, with_adc: &Matchups, with_support: &HashMap<i64, std::sync::Arc<Matchups>>) -> DuoAdvice {
+    let known = known_champions(d);
+    let allowed = |id: i64| id != adc && !d.taken.contains(&id)
+        && (d.pickable.is_empty() || d.pickable.contains(&id) || d.hovered == Some(id));
+    let mut ids: Vec<i64> = with_adc.keys().copied().chain(known.iter().copied()).chain(d.hovered).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut picks: Vec<DuoPick> = ids.into_iter().filter(|&id| allowed(id)).filter_map(|id| {
+        let own = d.lane.iter().find(|c| c.id == id)?.win_rate;
+        let a = with_adc.get(&id).copied().unwrap_or_default();
+        let b = with_support.get(&id).and_then(|m| m.get(&adc)).copied().unwrap_or_default();
+        let r = if b.weight > a.weight { b } else { a };
+        if r.games == 0 { return None; }
+        // expected(me, 1 - adc) starts from own + adc - 0.5: the pair with
+        // no synergy at all.
+        let win_rate = expected(own, 1.0 - adc_win_rate, r.wins, r.weight);
+        Some(DuoPick {
+            champion_id: id, win_rate, games: r.games,
+            together: win_rate - (own + adc_win_rate - 0.5),
+            yours: known.contains(&id),
+            mastery_points: d.mastery.get(&id).map_or(0, |m| m.points),
+        })
+    }).collect();
+    picks.sort_by(|a, b| b.win_rate.total_cmp(&a.win_rate));
+    let mut shown = 0;
+    picks.retain(|p| { shown += 1; shown <= DUO_SHOWN || p.yours || d.hovered == Some(p.champion_id) });
+    DuoAdvice { adc, picks }
 }
 
 #[cfg(test)]
@@ -497,6 +566,25 @@ mod tests {
         let c = Case { taken: HashSet::new(), opponent: None, ..Case::new() };
         let d = draft(&c);
         assert_eq!(ban_pool(&d, None), [GAREN, MALPHITE]);
+    }
+
+    #[test]
+    fn duo_keeps_the_larger_sample_and_the_players_own_support() {
+        let c = Case { taken: HashSet::new(), opponent: None, ..Case::new() };
+        let d = draft(&c);
+        // ADC 222 at 50%. From the ADC's page: Teemo strong together, Fiora
+        // weak. Garen (the player's) is only on his own page.
+        let with_adc: Matchups = [(TEEMO, record(1200, 2000)), (FIORA, record(900, 2000))].into();
+        let with_support = [(GAREN, Arc::new(Matchups::from([(222, record(520, 1000))])))].into();
+        let duo = advise_duo(&d, 222, 0.5, &with_adc, &with_support);
+        let ids: Vec<i64> = duo.picks.iter().map(|p| p.champion_id).collect();
+        assert_eq!(ids.first(), Some(&TEEMO));
+        assert!(ids.contains(&GAREN) && duo.picks.iter().find(|p| p.champion_id == GAREN).unwrap().yours);
+        assert!(duo.picks.iter().find(|p| p.champion_id == FIORA).unwrap().together < 0.0);
+        // Taken champions never show.
+        let taken: HashSet<i64> = [TEEMO].into();
+        let d2 = Draft { taken: &taken, ..draft(&c) };
+        assert!(advise_duo(&d2, 222, 0.5, &with_adc, &with_support).picks.iter().all(|p| p.champion_id != TEEMO));
     }
 
     #[test]
